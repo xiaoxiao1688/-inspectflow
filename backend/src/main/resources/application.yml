@@ -1,0 +1,24 @@
+spring:
+  application:
+    name: inspectflow-backend
+  datasource:
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/inspect_flow?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+
+server:
+  port: ${SERVER_PORT:8080}
+
+app:
+  security:
+    jwt-secret: ${JWT_SECRET:inspectflow-demo-secret-key-inspectflow-demo-secret-key}
+    access-token-expire-seconds: ${JWT_EXPIRE_SECONDS:7200}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true

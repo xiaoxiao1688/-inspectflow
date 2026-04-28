@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+BASE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+WRAPPER_DIR="$BASE_DIR/.mvn/wrapper"
+DIST_URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.tar.gz"
+DIST_TGZ="$WRAPPER_DIR/apache-maven-3.9.9-bin.tar.gz"
+DIST_HOME="$WRAPPER_DIR/apache-maven-3.9.9"
+
+if [ ! -d "$DIST_HOME" ]; then
+  echo "Downloading Maven 3.9.9..."
+  mkdir -p "$WRAPPER_DIR"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$DIST_URL" -o "$DIST_TGZ"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$DIST_TGZ" "$DIST_URL"
+  else
+    echo "curl or wget is required to download Maven." >&2
+    exit 1
+  fi
+  tar -xzf "$DIST_TGZ" -C "$WRAPPER_DIR"
+fi
+
+if [ -z "${JAVA_HOME:-}" ]; then
+  echo "JAVA_HOME is not set. Please install JDK 17 and set JAVA_HOME." >&2
+  exit 1
+fi
+
+exec "$DIST_HOME/bin/mvn" "$@"
+
