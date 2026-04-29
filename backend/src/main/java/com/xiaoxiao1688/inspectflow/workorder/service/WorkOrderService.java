@@ -1,6 +1,9 @@
 package com.xiaoxiao1688.inspectflow.workorder.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.xiaoxiao1688.inspectflow.auth.entity.UserAccountEntity;
+import com.xiaoxiao1688.inspectflow.auth.mapper.UserAccountMapper;
 import com.xiaoxiao1688.inspectflow.auth.model.AuthUser;
 import com.xiaoxiao1688.inspectflow.common.security.SecurityUtils;
 import com.xiaoxiao1688.inspectflow.common.exception.BusinessException;
@@ -23,17 +26,27 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class WorkOrderService {
 
     private final WorkOrderMapper workOrderMapper;
     private final WorkOrderLogMapper workOrderLogMapper;
+    private final UserAccountMapper userAccountMapper;
 
-    public WorkOrderService(WorkOrderMapper workOrderMapper, WorkOrderLogMapper workOrderLogMapper) {
+    public WorkOrderService(
+            WorkOrderMapper workOrderMapper,
+            WorkOrderLogMapper workOrderLogMapper,
+            UserAccountMapper userAccountMapper
+    ) {
         this.workOrderMapper = workOrderMapper;
         this.workOrderLogMapper = workOrderLogMapper;
+        this.userAccountMapper = userAccountMapper;
     }
 
     @Transactional
@@ -96,15 +109,43 @@ public class WorkOrderService {
         return toDetail(getRequired(id, SecurityUtils.currentUser()));
     }
 
-    public List<WorkOrderLogResponse> listLogs(Long id) {
+    public Page<WorkOrderLogResponse> listLogs(Long id, int page, int size) {
+        if (page < 1) page = 1;
+        if (size < 1 || size > 100) size = 20;
+
         WorkOrderEntity workOrder = getRequired(id, SecurityUtils.currentUser());
+
+        Page<WorkOrderLogEntity> logPage = new Page<>(page, size);
         LambdaQueryWrapper<WorkOrderLogEntity> wrapper = new LambdaQueryWrapper<WorkOrderLogEntity>()
                 .eq(WorkOrderLogEntity::getWorkOrderId, workOrder.getId())
                 .eq(WorkOrderLogEntity::getTenantId, workOrder.getTenantId())
                 .orderByAsc(WorkOrderLogEntity::getCreatedAt);
-        return workOrderLogMapper.selectList(wrapper).stream()
-                .map(this::toLogResponse)
+
+        workOrderLogMapper.selectPage(logPage, wrapper);
+
+        Map<Long, UserAccountEntity> userMap = Map.of();
+        if (!logPage.getRecords().isEmpty()) {
+            Set<Long> operatorIds = logPage.getRecords().stream()
+                    .map(WorkOrderLogEntity::getOperatorUserId)
+                    .filter(userId -> userId != null)
+                    .collect(Collectors.toSet());
+            if (!operatorIds.isEmpty()) {
+                List<UserAccountEntity> users = userAccountMapper.selectBatchIds(operatorIds);
+                userMap = users.stream()
+                        .collect(Collectors.toMap(UserAccountEntity::getId, Function.identity()));
+            }
+        }
+
+        List<WorkOrderLogResponse> records = logPage.getRecords().stream()
+                .map(log -> toLogResponse(log, userMap))
                 .toList();
+
+        Page<WorkOrderLogResponse> result = new Page<>();
+        result.setCurrent(logPage.getCurrent());
+        result.setSize(logPage.getSize());
+        result.setTotal(logPage.getTotal());
+        result.setRecords(records);
+        return result;
     }
 
     @Transactional
@@ -248,11 +289,19 @@ public class WorkOrderService {
         );
     }
 
-    private WorkOrderLogResponse toLogResponse(WorkOrderLogEntity entity) {
+    private WorkOrderLogResponse toLogResponse(WorkOrderLogEntity entity, Map<Long, UserAccountEntity> userMap) {
+        String nickname = null;
+        if (entity.getOperatorUserId() != null) {
+            UserAccountEntity user = userMap.get(entity.getOperatorUserId());
+            if (user != null) {
+                nickname = user.getNickname();
+            }
+        }
         return new WorkOrderLogResponse(
                 entity.getId(),
                 entity.getActionType(),
                 entity.getOperatorUserId(),
+                nickname,
                 entity.getFromStatus(),
                 entity.getToStatus(),
                 entity.getRemark(),

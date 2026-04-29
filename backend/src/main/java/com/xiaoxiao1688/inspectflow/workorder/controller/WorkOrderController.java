@@ -53,8 +53,12 @@ public class WorkOrderController {
 
     @GetMapping("/{id}/logs")
     @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
-    public ApiResponse<List<WorkOrderLogResponse>> listLogs(@PathVariable Long id) {
-        return ApiResponse.success(workOrderService.listLogs(id));
+    public ApiResponse<com.baomidou.mybatisplus.extension.plugins.pagination.Page<WorkOrderLogResponse>> listLogs(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return ApiResponse.success(workOrderService.listLogs(id, page, size));
     }
 
     @PostMapping("/{id}/assign")

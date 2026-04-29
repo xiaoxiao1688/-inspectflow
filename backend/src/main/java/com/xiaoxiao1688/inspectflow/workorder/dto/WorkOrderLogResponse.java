@@ -6,6 +6,7 @@ public record WorkOrderLogResponse(
         Long id,
         String actionType,
         Long operatorUserId,
+        String operatorNickname,
         String fromStatus,
         String toStatus,
         String remark,
