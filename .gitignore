@@ -4,4 +4,5 @@ target/
 out/
 *.iml
 .DS_Store
-
+backend/.mvn/wrapper/apache-maven-3.9.9/
+backend/.mvn/wrapper/apache-maven-3.9.9-bin.zip
