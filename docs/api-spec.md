@@ -77,6 +77,39 @@ Header:
 
 `GET /work-orders/{id}`
 
+### Work order flow logs
+
+`GET /work-orders/{id}/logs`
+
+Response:
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": [
+    {
+      "id": 1,
+      "actionType": "CREATE",
+      "operatorUserId": 101,
+      "fromStatus": null,
+      "toStatus": "PENDING_ASSIGN",
+      "remark": "manual create",
+      "createdAt": "2024-01-15T10:30:00"
+    },
+    {
+      "id": 2,
+      "actionType": "ASSIGN",
+      "operatorUserId": 1,
+      "fromStatus": "PENDING_ASSIGN",
+      "toStatus": "PENDING_PROCESS",
+      "remark": "Assign to facilities maintainer",
+      "createdAt": "2024-01-15T11:00:00"
+    }
+  ]
+}
+```
+
 ### Assign work order
 
 `POST /work-orders/{id}/assign`

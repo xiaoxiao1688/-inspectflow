@@ -5,6 +5,7 @@ import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderAssignRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCreateRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderDetail;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderLogResponse;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderSummary;
 import com.xiaoxiao1688.inspectflow.workorder.service.WorkOrderService;
@@ -48,6 +49,12 @@ public class WorkOrderController {
     @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
     public ApiResponse<WorkOrderDetail> detail(@PathVariable Long id) {
         return ApiResponse.success(workOrderService.detail(id));
+    }
+
+    @GetMapping("/{id}/logs")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
+    public ApiResponse<List<WorkOrderLogResponse>> listLogs(@PathVariable Long id) {
+        return ApiResponse.success(workOrderService.listLogs(id));
     }
 
     @PostMapping("/{id}/assign")
