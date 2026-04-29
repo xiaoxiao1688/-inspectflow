@@ -10,6 +10,7 @@ import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderAssignRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCreateRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderDetail;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderLogResponse;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderSummary;
 import com.xiaoxiao1688.inspectflow.workorder.entity.WorkOrderEntity;
@@ -93,6 +94,17 @@ public class WorkOrderService {
 
     public WorkOrderDetail detail(Long id) {
         return toDetail(getRequired(id, SecurityUtils.currentUser()));
+    }
+
+    public List<WorkOrderLogResponse> listLogs(Long id) {
+        WorkOrderEntity workOrder = getRequired(id, SecurityUtils.currentUser());
+        LambdaQueryWrapper<WorkOrderLogEntity> wrapper = new LambdaQueryWrapper<WorkOrderLogEntity>()
+                .eq(WorkOrderLogEntity::getWorkOrderId, workOrder.getId())
+                .eq(WorkOrderLogEntity::getTenantId, workOrder.getTenantId())
+                .orderByAsc(WorkOrderLogEntity::getCreatedAt);
+        return workOrderLogMapper.selectList(wrapper).stream()
+                .map(this::toLogResponse)
+                .toList();
     }
 
     @Transactional
@@ -232,6 +244,18 @@ public class WorkOrderService {
                 entity.getStatus(),
                 entity.getReporterUserId(),
                 entity.getAssigneeUserId(),
+                entity.getCreatedAt()
+        );
+    }
+
+    private WorkOrderLogResponse toLogResponse(WorkOrderLogEntity entity) {
+        return new WorkOrderLogResponse(
+                entity.getId(),
+                entity.getActionType(),
+                entity.getOperatorUserId(),
+                entity.getFromStatus(),
+                entity.getToStatus(),
+                entity.getRemark(),
                 entity.getCreatedAt()
         );
     }
