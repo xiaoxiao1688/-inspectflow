@@ -1,6 +1,5 @@
 package com.xiaoxiao1688.inspectflow.workorder;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.xiaoxiao1688.inspectflow.auth.entity.RoleEntity;
 import com.xiaoxiao1688.inspectflow.auth.entity.UserAccountEntity;
 import com.xiaoxiao1688.inspectflow.auth.entity.UserRoleEntity;
@@ -71,7 +70,6 @@ class WorkOrderLogServiceTest {
 
         RoleEntity adminRole = createRole("TENANT_ADMIN", "租户管理员");
         RoleEntity maintainerRole = createRole("MAINTAINER", "维修人员");
-        RoleEntity auditorRole = createRole("AUDITOR", "审计员");
         RoleEntity userRole = createRole("USER", "普通用户");
 
         adminUser = createUser("admin", "系统管理员");
@@ -228,19 +226,51 @@ class WorkOrderLogServiceTest {
     }
 
     @Test
-    @DisplayName("分页参数边界验证")
-    void paginationParamsValidation() {
+    @DisplayName("page < 1 时抛出异常")
+    void pageLessThanOneThrowsException() {
         setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
 
-        var logs1 = workOrderService.listLogs(maintainerWorkOrder.getId(), 0, 0);
-        assertEquals(1, logs1.getCurrent());
-        assertEquals(20, logs1.getSize());
+        BusinessException ex1 = assertThrows(BusinessException.class,
+                () -> workOrderService.listLogs(maintainerWorkOrder.getId(), 0, 10));
+        assertEquals(4001, ex1.getCode());
+        assertEquals("page must be >= 1", ex1.getMessage());
 
-        var logs2 = workOrderService.listLogs(maintainerWorkOrder.getId(), 1, 101);
-        assertEquals(20, logs2.getSize());
+        BusinessException ex2 = assertThrows(BusinessException.class,
+                () -> workOrderService.listLogs(maintainerWorkOrder.getId(), -5, 10));
+        assertEquals(4001, ex2.getCode());
+        assertEquals("page must be >= 1", ex2.getMessage());
+    }
 
-        var logs3 = workOrderService.listLogs(maintainerWorkOrder.getId(), 1, 50);
-        assertEquals(50, logs3.getSize());
+    @Test
+    @DisplayName("size 超出范围时抛出异常")
+    void sizeOutOfRangeThrowsException() {
+        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
+
+        BusinessException ex1 = assertThrows(BusinessException.class,
+                () -> workOrderService.listLogs(maintainerWorkOrder.getId(), 1, 0));
+        assertEquals(4002, ex1.getCode());
+        assertEquals("size must be between 1 and 100", ex1.getMessage());
+
+        BusinessException ex2 = assertThrows(BusinessException.class,
+                () -> workOrderService.listLogs(maintainerWorkOrder.getId(), 1, 101));
+        assertEquals(4002, ex2.getCode());
+        assertEquals("size must be between 1 and 100", ex2.getMessage());
+
+        BusinessException ex3 = assertThrows(BusinessException.class,
+                () -> workOrderService.listLogs(maintainerWorkOrder.getId(), 1, -10));
+        assertEquals(4002, ex3.getCode());
+        assertEquals("size must be between 1 and 100", ex3.getMessage());
+    }
+
+    @Test
+    @DisplayName("合法分页参数正常执行")
+    void validParamsWorkCorrectly() {
+        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
+
+        var logs = workOrderService.listLogs(maintainerWorkOrder.getId(), 1, 50);
+        assertNotNull(logs);
+        assertEquals(1, logs.getCurrent());
+        assertEquals(50, logs.getSize());
     }
 
     @Test
@@ -274,8 +304,8 @@ class WorkOrderLogServiceTest {
     }
 
     @Test
-    @DisplayName("操作人不存在时，昵称使用兜底逻辑 '用户-{id}'")
-    void operatorNotFoundUsesFallbackNickname() {
+    @DisplayName("操作人不存在时，operatorNickname 为 null")
+    void operatorNotFoundReturnsNullNickname() {
         setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
 
         long nonExistentUserId = 999999L;
@@ -295,12 +325,12 @@ class WorkOrderLogServiceTest {
                 .findFirst();
 
         assertTrue(targetLog.isPresent());
-        assertEquals("用户-" + nonExistentUserId, targetLog.get().operatorNickname());
+        assertNull(targetLog.get().operatorNickname());
     }
 
     @Test
-    @DisplayName("操作人昵称空白时，使用兜底逻辑 '用户-{id}'")
-    void operatorNicknameBlankUsesFallback() {
+    @DisplayName("操作人昵称空白时，operatorNickname 为 null")
+    void operatorNicknameBlankReturnsNull() {
         setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
 
         UserAccountEntity userWithBlankNickname = new UserAccountEntity();
@@ -328,31 +358,7 @@ class WorkOrderLogServiceTest {
                 .findFirst();
 
         assertTrue(targetLog.isPresent());
-        assertEquals("用户-" + userWithBlankNickname.getId(), targetLog.get().operatorNickname());
-    }
-
-    @Test
-    @DisplayName("分页参数为负数时，使用默认值")
-    void paginationNegativeParamsUseDefaults() {
-        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
-
-        var logs1 = workOrderService.listLogs(maintainerWorkOrder.getId(), -5, -10);
-        assertEquals(1, logs1.getCurrent());
-        assertEquals(20, logs1.getSize());
-
-        var logs2 = workOrderService.listLogs(maintainerWorkOrder.getId(), -1, 50);
-        assertEquals(1, logs2.getCurrent());
-        assertEquals(50, logs2.getSize());
-    }
-
-    @Test
-    @DisplayName("分页参数为 0 时，使用默认值")
-    void paginationZeroParamsUseDefaults() {
-        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
-
-        var logs = workOrderService.listLogs(maintainerWorkOrder.getId(), 0, 0);
-        assertEquals(1, logs.getCurrent());
-        assertEquals(20, logs.getSize());
+        assertNull(targetLog.get().operatorNickname());
     }
 
     @Test

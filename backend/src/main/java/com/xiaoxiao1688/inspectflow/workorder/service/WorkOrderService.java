@@ -115,12 +115,16 @@ public class WorkOrderService {
     }
 
     public Page<WorkOrderLogResponse> listLogs(Long id, int page, int size) {
-        int validPage = Math.max(page, DEFAULT_PAGE);
-        int validSize = (size < MIN_SIZE || size > MAX_SIZE) ? DEFAULT_SIZE : size;
+        if (page < 1) {
+            throw new BusinessException(4001, "page must be >= 1");
+        }
+        if (size < MIN_SIZE || size > MAX_SIZE) {
+            throw new BusinessException(4002, "size must be between " + MIN_SIZE + " and " + MAX_SIZE);
+        }
 
         WorkOrderEntity workOrder = getRequired(id, SecurityUtils.currentUser());
 
-        Page<WorkOrderLogEntity> logPage = new Page<>(validPage, validSize);
+        Page<WorkOrderLogEntity> logPage = new Page<>(page, size);
         LambdaQueryWrapper<WorkOrderLogEntity> wrapper = new LambdaQueryWrapper<WorkOrderLogEntity>()
                 .eq(WorkOrderLogEntity::getWorkOrderId, workOrder.getId())
                 .eq(WorkOrderLogEntity::getTenantId, workOrder.getTenantId())
@@ -314,11 +318,11 @@ public class WorkOrderService {
         }
         UserAccountEntity user = userMap.get(operatorUserId);
         if (user == null) {
-            return "用户-" + operatorUserId;
+            return null;
         }
         String nickname = user.getNickname();
         if (nickname == null || nickname.isBlank()) {
-            return "用户-" + operatorUserId;
+            return null;
         }
         return nickname;
     }
