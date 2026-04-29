@@ -77,6 +77,58 @@ Header:
 
 `GET /work-orders/{id}`
 
+### Work order flow logs
+
+`GET /work-orders/{id}/logs?page=1&size=20`
+
+Query parameters:
+- `page`: 页码，从 1 开始，默认 1
+- `size`: 每页数量，范围 1-100，默认 20
+
+**权限说明**：与工单详情接口权限一致，不可越权访问
+- `TENANT_ADMIN` / `AUDITOR`: 可查看租户内所有工单日志
+- `MAINTAINER`: 仅可查看分配给自己的工单日志
+- 普通用户: 仅可查看自己报告的工单日志
+
+Response:
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "records": [
+      {
+        "id": 1,
+        "actionType": "CREATE",
+        "operatorUserId": 101,
+        "operatorNickname": "普通用户小李",
+        "fromStatus": null,
+        "toStatus": "PENDING_ASSIGN",
+        "remark": "manual create",
+        "createdAt": "2024-01-15T10:30:00"
+      },
+      {
+        "id": 2,
+        "actionType": "ASSIGN",
+        "operatorUserId": 1,
+        "operatorNickname": "系统管理员",
+        "fromStatus": "PENDING_ASSIGN",
+        "toStatus": "PENDING_PROCESS",
+        "remark": "Assign to facilities maintainer",
+        "createdAt": "2024-01-15T11:00:00"
+      }
+    ],
+    "total": 5,
+    "size": 20,
+    "current": 1,
+    "pages": 1
+  }
+}
+```
+
+日志排序：按操作时间 `createdAt` 升序排列
+
 ### Assign work order
 
 `POST /work-orders/{id}/assign`
