@@ -35,6 +35,11 @@ import java.util.stream.Collectors;
 @Service
 public class WorkOrderService {
 
+    private static final int DEFAULT_PAGE = 1;
+    private static final int DEFAULT_SIZE = 20;
+    private static final int MIN_SIZE = 1;
+    private static final int MAX_SIZE = 100;
+
     private final WorkOrderMapper workOrderMapper;
     private final WorkOrderLogMapper workOrderLogMapper;
     private final UserAccountMapper userAccountMapper;
@@ -110,12 +115,12 @@ public class WorkOrderService {
     }
 
     public Page<WorkOrderLogResponse> listLogs(Long id, int page, int size) {
-        if (page < 1) page = 1;
-        if (size < 1 || size > 100) size = 20;
+        int validPage = Math.max(page, DEFAULT_PAGE);
+        int validSize = (size < MIN_SIZE || size > MAX_SIZE) ? DEFAULT_SIZE : size;
 
         WorkOrderEntity workOrder = getRequired(id, SecurityUtils.currentUser());
 
-        Page<WorkOrderLogEntity> logPage = new Page<>(page, size);
+        Page<WorkOrderLogEntity> logPage = new Page<>(validPage, validSize);
         LambdaQueryWrapper<WorkOrderLogEntity> wrapper = new LambdaQueryWrapper<WorkOrderLogEntity>()
                 .eq(WorkOrderLogEntity::getWorkOrderId, workOrder.getId())
                 .eq(WorkOrderLogEntity::getTenantId, workOrder.getTenantId())
@@ -290,13 +295,7 @@ public class WorkOrderService {
     }
 
     private WorkOrderLogResponse toLogResponse(WorkOrderLogEntity entity, Map<Long, UserAccountEntity> userMap) {
-        String nickname = null;
-        if (entity.getOperatorUserId() != null) {
-            UserAccountEntity user = userMap.get(entity.getOperatorUserId());
-            if (user != null) {
-                nickname = user.getNickname();
-            }
-        }
+        String nickname = resolveOperatorNickname(entity.getOperatorUserId(), userMap);
         return new WorkOrderLogResponse(
                 entity.getId(),
                 entity.getActionType(),
@@ -307,6 +306,21 @@ public class WorkOrderService {
                 entity.getRemark(),
                 entity.getCreatedAt()
         );
+    }
+
+    private String resolveOperatorNickname(Long operatorUserId, Map<Long, UserAccountEntity> userMap) {
+        if (operatorUserId == null) {
+            return null;
+        }
+        UserAccountEntity user = userMap.get(operatorUserId);
+        if (user == null) {
+            return "用户-" + operatorUserId;
+        }
+        String nickname = user.getNickname();
+        if (nickname == null || nickname.isBlank()) {
+            return "用户-" + operatorUserId;
+        }
+        return nickname;
     }
 
     private String generateOrderNo() {

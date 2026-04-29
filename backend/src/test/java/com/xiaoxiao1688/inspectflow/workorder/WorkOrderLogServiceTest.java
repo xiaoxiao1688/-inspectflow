@@ -272,4 +272,110 @@ class WorkOrderLogServiceTest {
         assertEquals(adminUser.getId(), log.operatorUserId());
         assertEquals(adminUser.getNickname(), log.operatorNickname());
     }
+
+    @Test
+    @DisplayName("操作人不存在时，昵称使用兜底逻辑 '用户-{id}'")
+    void operatorNotFoundUsesFallbackNickname() {
+        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
+
+        long nonExistentUserId = 999999L;
+        WorkOrderLogEntity logWithMissingOperator = new WorkOrderLogEntity();
+        logWithMissingOperator.setTenantId(tenantId);
+        logWithMissingOperator.setWorkOrderId(adminWorkOrder.getId());
+        logWithMissingOperator.setActionType("TEST");
+        logWithMissingOperator.setOperatorUserId(nonExistentUserId);
+        logWithMissingOperator.setFromStatus("PENDING_ASSIGN");
+        logWithMissingOperator.setToStatus("PENDING_PROCESS");
+        logWithMissingOperator.setRemark("test");
+        workOrderLogMapper.insert(logWithMissingOperator);
+
+        var logs = workOrderService.listLogs(adminWorkOrder.getId(), 1, 10);
+        var targetLog = logs.getRecords().stream()
+                .filter(l -> l.operatorUserId() != null && l.operatorUserId().equals(nonExistentUserId))
+                .findFirst();
+
+        assertTrue(targetLog.isPresent());
+        assertEquals("用户-" + nonExistentUserId, targetLog.get().operatorNickname());
+    }
+
+    @Test
+    @DisplayName("操作人昵称空白时，使用兜底逻辑 '用户-{id}'")
+    void operatorNicknameBlankUsesFallback() {
+        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
+
+        UserAccountEntity userWithBlankNickname = new UserAccountEntity();
+        userWithBlankNickname.setTenantId(tenantId);
+        userWithBlankNickname.setUsername("blanknick");
+        userWithBlankNickname.setPasswordHash("test");
+        userWithBlankNickname.setNickname("   ");
+        userWithBlankNickname.setStatus("ENABLED");
+        userWithBlankNickname.setDeleted(0);
+        userAccountMapper.insert(userWithBlankNickname);
+
+        WorkOrderLogEntity logWithBlankNickname = new WorkOrderLogEntity();
+        logWithBlankNickname.setTenantId(tenantId);
+        logWithBlankNickname.setWorkOrderId(adminWorkOrder.getId());
+        logWithBlankNickname.setActionType("TEST");
+        logWithBlankNickname.setOperatorUserId(userWithBlankNickname.getId());
+        logWithBlankNickname.setFromStatus("PENDING_ASSIGN");
+        logWithBlankNickname.setToStatus("PENDING_PROCESS");
+        logWithBlankNickname.setRemark("test");
+        workOrderLogMapper.insert(logWithBlankNickname);
+
+        var logs = workOrderService.listLogs(adminWorkOrder.getId(), 1, 10);
+        var targetLog = logs.getRecords().stream()
+                .filter(l -> l.operatorUserId() != null && l.operatorUserId().equals(userWithBlankNickname.getId()))
+                .findFirst();
+
+        assertTrue(targetLog.isPresent());
+        assertEquals("用户-" + userWithBlankNickname.getId(), targetLog.get().operatorNickname());
+    }
+
+    @Test
+    @DisplayName("分页参数为负数时，使用默认值")
+    void paginationNegativeParamsUseDefaults() {
+        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
+
+        var logs1 = workOrderService.listLogs(maintainerWorkOrder.getId(), -5, -10);
+        assertEquals(1, logs1.getCurrent());
+        assertEquals(20, logs1.getSize());
+
+        var logs2 = workOrderService.listLogs(maintainerWorkOrder.getId(), -1, 50);
+        assertEquals(1, logs2.getCurrent());
+        assertEquals(50, logs2.getSize());
+    }
+
+    @Test
+    @DisplayName("分页参数为 0 时，使用默认值")
+    void paginationZeroParamsUseDefaults() {
+        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
+
+        var logs = workOrderService.listLogs(maintainerWorkOrder.getId(), 0, 0);
+        assertEquals(1, logs.getCurrent());
+        assertEquals(20, logs.getSize());
+    }
+
+    @Test
+    @DisplayName("operatorUserId 为 null 时，operatorNickname 也为 null")
+    void operatorUserIdNullReturnsNullNickname() {
+        setCurrentUser(adminUser, List.of("TENANT_ADMIN"));
+
+        WorkOrderLogEntity logWithNullOperator = new WorkOrderLogEntity();
+        logWithNullOperator.setTenantId(tenantId);
+        logWithNullOperator.setWorkOrderId(adminWorkOrder.getId());
+        logWithNullOperator.setActionType("SYSTEM");
+        logWithNullOperator.setOperatorUserId(null);
+        logWithNullOperator.setFromStatus("PROCESSING");
+        logWithNullOperator.setToStatus("DONE");
+        logWithNullOperator.setRemark("system auto process");
+        workOrderLogMapper.insert(logWithNullOperator);
+
+        var logs = workOrderService.listLogs(adminWorkOrder.getId(), 1, 10);
+        var targetLog = logs.getRecords().stream()
+                .filter(l -> l.operatorUserId() == null)
+                .findFirst();
+
+        assertTrue(targetLog.isPresent());
+        assertNull(targetLog.get().operatorNickname());
+    }
 }
