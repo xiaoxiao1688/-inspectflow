@@ -112,10 +112,11 @@ Query parameters:
 | `data.current` | Integer | 当前页码 |
 | `data.pages` | Integer | 总页数 |
 
-**operatorNickname 兜底逻辑**:
+**operatorNickname 规则**:
 - 当 operatorUserId 为 null 时：operatorNickname 为 null
-- 当用户不存在时：返回 `"用户-{operatorUserId}"`（如 "用户-999999"）
-- 当用户昵称空白时：返回 `"用户-{operatorUserId}"`
+- 当用户不存在时：operatorNickname 为 null
+- 当用户昵称空白时：operatorNickname 为 null
+- 当用户存在且昵称有效时：返回实际昵称
 
 Response:
 

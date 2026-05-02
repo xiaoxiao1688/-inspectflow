@@ -274,6 +274,42 @@ class WorkOrderCommentControllerTest {
     }
 
     @Test
+    @DisplayName("创建评论时内容超长返回 HTTP 400 和错误码 4001")
+    void createCommentWithTooLongContentReturnsError() throws Exception {
+        String tooLongContent = "a".repeat(1001);
+        var request = new WorkOrderCommentCreateRequest(tooLongContent);
+
+        MvcResult result = mockMvc.perform(post("/api/v1/work-orders/" + regularUserWorkOrder.getId() + "/comments")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+
+        JsonNode response = objectMapper.readTree(result.getResponse().getContentAsString());
+        assertEquals(4001, response.get("code").asInt());
+        assertTrue(response.get("message").asText().contains("content must be at most 1000 characters"));
+    }
+
+    @Test
+    @DisplayName("创建评论时内容正好 1000 字符正常成功")
+    void createCommentWithMaxLengthContentSucceeds() throws Exception {
+        String maxContent = "a".repeat(1000);
+        var request = new WorkOrderCommentCreateRequest(maxContent);
+
+        MvcResult result = mockMvc.perform(post("/api/v1/work-orders/" + regularUserWorkOrder.getId() + "/comments")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode response = objectMapper.readTree(result.getResponse().getContentAsString());
+        assertEquals(0, response.get("code").asInt());
+        assertNotNull(response.get("data").get("id"));
+    }
+
+    @Test
     @DisplayName("管理员可以查看任意工单的评论")
     void adminCanViewAnyWorkOrderComments() throws Exception {
         createComment(regularUserWorkOrder.getId(), adminUser.getId(), "评论1");

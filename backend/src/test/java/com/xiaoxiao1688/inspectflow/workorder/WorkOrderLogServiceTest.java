@@ -8,6 +8,7 @@ import com.xiaoxiao1688.inspectflow.auth.mapper.UserAccountMapper;
 import com.xiaoxiao1688.inspectflow.auth.mapper.UserRoleMapper;
 import com.xiaoxiao1688.inspectflow.auth.model.AuthUser;
 import com.xiaoxiao1688.inspectflow.common.exception.BusinessException;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.entity.WorkOrderEntity;
 import com.xiaoxiao1688.inspectflow.workorder.entity.WorkOrderLogEntity;
 import com.xiaoxiao1688.inspectflow.workorder.mapper.WorkOrderLogMapper;
@@ -383,5 +384,41 @@ class WorkOrderLogServiceTest {
 
         assertTrue(targetLog.isPresent());
         assertNull(targetLog.get().operatorNickname());
+    }
+
+    @Test
+    @DisplayName("工单完工后处理备注仅记录日志，不写回工单 description")
+    void completeWorkOrderDoesNotUpdateDescription() {
+        String originalDescription = "原始的工单问题描述";
+        String processRemark = "这是处理备注，不应该写回 description";
+
+        WorkOrderEntity workOrder = new WorkOrderEntity();
+        workOrder.setTenantId(tenantId);
+        workOrder.setProjectId(projectId);
+        workOrder.setOrderNo("WO" + System.currentTimeMillis());
+        workOrder.setTitle("测试工单");
+        workOrder.setDescription(originalDescription);
+        workOrder.setPriority("MEDIUM");
+        workOrder.setStatus("PROCESSING");
+        workOrder.setReporterUserId(adminUser.getId());
+        workOrder.setAssigneeUserId(maintainerUser.getId());
+        workOrder.setDeleted(0);
+        workOrderMapper.insert(workOrder);
+
+        setCurrentUser(maintainerUser, List.of("MAINTAINER"));
+
+        var request = new WorkOrderActionRequest(processRemark, null);
+        var result = workOrderService.complete(workOrder.getId(), request);
+
+        WorkOrderEntity updatedWorkOrder = workOrderMapper.selectById(workOrder.getId());
+        assertEquals(originalDescription, updatedWorkOrder.getDescription());
+        assertNotEquals(processRemark, updatedWorkOrder.getDescription());
+
+        var logs = workOrderService.listLogs(workOrder.getId(), 1, 10);
+        var completeLog = logs.getRecords().stream()
+                .filter(l -> "COMPLETE".equals(l.actionType()))
+                .findFirst();
+        assertTrue(completeLog.isPresent());
+        assertEquals(processRemark, completeLog.get().remark());
     }
 }
