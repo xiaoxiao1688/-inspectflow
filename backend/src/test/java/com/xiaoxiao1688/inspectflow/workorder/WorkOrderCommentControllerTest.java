@@ -257,7 +257,7 @@ class WorkOrderCommentControllerTest {
     }
 
     @Test
-    @DisplayName("创建评论时内容为空返回错误")
+    @DisplayName("创建评论时内容为空返回 HTTP 400 和错误码 4001")
     void createCommentWithBlankContentReturnsError() throws Exception {
         var request = new WorkOrderCommentCreateRequest("   ");
 
@@ -265,11 +265,12 @@ class WorkOrderCommentControllerTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
                 .andReturn();
 
         JsonNode response = objectMapper.readTree(result.getResponse().getContentAsString());
-        assertNotEquals(0, response.get("code").asInt());
+        assertEquals(4001, response.get("code").asInt());
+        assertTrue(response.get("message").asText().contains("content cannot be blank"));
     }
 
     @Test

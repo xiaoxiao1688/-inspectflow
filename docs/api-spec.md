@@ -205,6 +205,153 @@ Response:
 }
 ```
 
+### Create work order comment
+
+`POST /work-orders/{id}/comments`
+
+用于在工单上添加评论，报修人、维修员、管理员都可以对有权限访问的工单添加评论。评论内容独立存储，不会写回工单 description 字段。
+
+Request body:
+
+```json
+{
+  "content": "请问这个问题什么时候能修好？"
+}
+```
+
+**请求字段说明**:
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `content` | String | 是 | 评论内容，不能为空，最大 1000 字符 |
+
+**权限说明**：与工单详情接口权限一致，不可越权操作
+- `TENANT_ADMIN` / `AUDITOR`: 可对任意工单添加评论
+- `MAINTAINER`: 仅可对分配给自己的工单添加评论
+- 普通用户: 仅可对自己报告的工单添加评论
+- 越权操作返回 "work order not found"（不泄露工单存在信息）
+
+**响应字段说明**:
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `data.id` | Long | 评论 ID |
+| `data.workOrderId` | Long | 工单 ID |
+| `data.commenterUserId` | Long | 评论人用户 ID |
+| `data.commenterNickname` | String | 评论人昵称 |
+| `data.content` | String | 评论内容 |
+| `data.createdAt` | DateTime | 评论创建时间 |
+
+Success Response (HTTP 200):
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "id": 1,
+    "workOrderId": 10,
+    "commenterUserId": 101,
+    "commenterNickname": "普通用户小李",
+    "content": "请问这个问题什么时候能修好？",
+    "createdAt": "2024-01-15T10:30:00"
+  }
+}
+```
+
+Error Response - Invalid content (HTTP 400):
+
+```json
+{
+  "code": 4001,
+  "message": "content cannot be blank",
+  "data": null
+}
+```
+
+### List work order comments
+
+`GET /work-orders/{id}/comments?page=1&size=20`
+
+分页查询工单的评论列表。
+
+Query parameters:
+- `page`: 页码，从 1 开始，默认 1
+  - 参数校验：page < 1 时返回错误码 4001
+- `size`: 每页数量，默认 20
+  - 合法范围：1-100
+  - 参数校验：size < 1 或 size > 100 时返回错误码 4002
+
+**权限说明**：与工单详情接口权限一致，不可越权访问
+- `TENANT_ADMIN` / `AUDITOR`: 可查看任意工单的评论
+- `MAINTAINER`: 仅可查看分配给自己的工单的评论
+- 普通用户: 仅可查看自己报告的工单的评论
+- 越权访问返回 "work order not found"（不泄露工单存在信息）
+
+**响应字段说明**:
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `data.records` | Array | 评论列表 |
+| `data.records[].id` | Long | 评论 ID |
+| `data.records[].workOrderId` | Long | 工单 ID |
+| `data.records[].commenterUserId` | Long | 评论人用户 ID |
+| `data.records[].commenterNickname` | String | 评论人昵称 |
+| `data.records[].content` | String | 评论内容 |
+| `data.records[].createdAt` | DateTime | 评论创建时间 |
+| `data.total` | Long | 总记录数 |
+| `data.size` | Integer | 每页数量 |
+| `data.current` | Integer | 当前页码 |
+| `data.pages` | Integer | 总页数 |
+
+**commenterNickname 规则**:
+- 当用户不存在时：commenterNickname 为 null
+- 当用户昵称空白时：commenterNickname 为 null
+- 当用户存在且昵称有效时：返回实际昵称
+
+Success Response (HTTP 200):
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "records": [
+      {
+        "id": 1,
+        "workOrderId": 10,
+        "commenterUserId": 101,
+        "commenterNickname": "普通用户小李",
+        "content": "请问这个问题什么时候能修好？",
+        "createdAt": "2024-01-15T10:30:00"
+      },
+      {
+        "id": 2,
+        "workOrderId": 10,
+        "commenterUserId": 2,
+        "commenterNickname": "维修人员小王",
+        "content": "我们已经安排维修人员，预计今天下午可以完成",
+        "createdAt": "2024-01-15T11:00:00"
+      },
+      {
+        "id": 3,
+        "workOrderId": 10,
+        "commenterUserId": 1,
+        "commenterNickname": "系统管理员",
+        "content": "已确认，请用户耐心等待",
+        "createdAt": "2024-01-15T11:30:00"
+      }
+    ],
+    "total": 3,
+    "size": 20,
+    "current": 1,
+    "pages": 1
+  }
+}
+```
+
+评论排序：按创建时间 `createdAt` 升序排列
+
 ## 4. Report
 
 ### Dashboard

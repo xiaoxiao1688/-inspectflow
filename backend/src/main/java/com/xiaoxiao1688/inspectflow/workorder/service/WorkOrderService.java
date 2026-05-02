@@ -202,7 +202,6 @@ public class WorkOrderService {
         String fromStatus = entity.getStatus();
         entity.setStatus("PENDING_REVIEW");
         entity.setCompletedAt(LocalDateTime.now());
-        entity.setDescription(request.processRemark());
         workOrderMapper.updateById(entity);
         appendLog(entity, "COMPLETE", fromStatus, entity.getStatus(), request.processRemark());
         return toDetail(entity);
