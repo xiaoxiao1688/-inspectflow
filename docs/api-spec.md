@@ -1,4 +1,4 @@
-# API Draft
+# API Draft 1.0
 
 Base URL: `/api/v1`
 
@@ -12,16 +12,63 @@ Common response:
 }
 ```
 
-## 1. Auth
+Common error codes:
+
+- `4000`: business error
+- `4001`: request validation error, or `page < 1`
+- `4002`: `size` is out of range, valid range is `1-100`
+- `4030`: no permission to process this work order
+- `4031`: work order is assigned to another maintainer
+- `5000`: internal server error
+
+## 1. Health
+
+### Health check
+
+`GET /health`
+
+Success response:
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "service": "inspectflow-backend",
+    "status": "UP"
+  }
+}
+```
+
+## 2. Auth
 
 ### Login
 
 `POST /auth/login`
 
+Request body:
+
 ```json
 {
   "username": "admin",
   "password": "123456"
+}
+```
+
+Success response:
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "token": "mock-jwt-token",
+    "userId": 1,
+    "nickname": "System Admin",
+    "roles": [
+      "TENANT_ADMIN"
+    ]
+  }
 }
 ```
 
@@ -33,11 +80,19 @@ Header:
 
 `Authorization: Bearer <token>`
 
-## 2. Assets
+Returns the current authenticated user object from the security context.
+
+## 3. Assets
 
 ### Create asset
 
 `POST /assets`
+
+Permission:
+
+- `TENANT_ADMIN` only
+
+Request body:
 
 ```json
 {
@@ -49,15 +104,37 @@ Header:
 }
 ```
 
+Success response:
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "id": 1,
+    "name": "Office Printer",
+    "code": "ASSET-001",
+    "category": "PRINTER",
+    "location": "3F Finance Area",
+    "ownerUserId": 101,
+    "status": "ACTIVE"
+  }
+}
+```
+
 ### List assets
 
 `GET /assets?keyword=printer`
 
-## 3. Work Orders
+Returns a list of assets matching the optional keyword.
+
+## 4. Work Orders
 
 ### Create work order
 
 `POST /work-orders`
+
+Request body:
 
 ```json
 {
@@ -69,56 +146,88 @@ Header:
 }
 ```
 
+Success response:
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "id": 10,
+    "orderNo": "WO20240115103000123",
+    "assetId": 1,
+    "title": "Printer cannot connect",
+    "description": "Print jobs are stuck",
+    "priority": "HIGH",
+    "status": "PENDING_ASSIGN",
+    "assigneeUserId": null
+  }
+}
+```
+
 ### List work orders
 
 `GET /work-orders?status=PENDING_PROCESS&keyword=printer`
 
+Permission:
+
+- `TENANT_ADMIN` / `AUDITOR`: can view all work orders in the tenant
+- `MAINTAINER`: can view assigned work orders
+- `USER`: can view work orders reported by self
+
 ### Work order detail
 
 `GET /work-orders/{id}`
+
+Permission scope is the same as work order list.
 
 ### Work order flow logs
 
 `GET /work-orders/{id}/logs?page=1&size=20`
 
 Query parameters:
-- `page`: 页码，从 1 开始，默认 1
-  - 参数校验：page < 1 时返回错误码 4001
-- `size`: 每页数量，默认 20
-  - 合法范围：1-100
-  - 参数校验：size < 1 或 size > 100 时返回错误码 4002
 
-**权限说明**：与工单详情接口权限一致，不可越权访问
-- `TENANT_ADMIN` / `AUDITOR`: 可查看租户内所有工单日志
-- `MAINTAINER`: 仅可查看分配给自己的工单日志
-- 普通用户: 仅可查看自己报告的工单日志
-- 越权访问返回 "work order not found"（不泄露工单存在信息）
+- `page`: starts from `1`, default `1`
+- `size`: default `20`, valid range `1-100`
 
-**响应字段说明**:
+Validation rules:
 
-| 字段 | 类型 | 说明 |
+- `page < 1`: returns error code `4001`
+- `size < 1` or `size > 100`: returns error code `4002`
+
+Permission:
+
+- `TENANT_ADMIN` / `AUDITOR`: can view all tenant work order logs
+- `MAINTAINER`: can view logs of assigned work orders
+- `USER`: can view logs of work orders reported by self
+- Unauthorized access returns `work order not found` to avoid leaking existence
+
+Response fields:
+
+| Field | Type | Description |
 |------|------|------|
-| `data.records` | Array | 日志列表 |
-| `data.records[].id` | Long | 日志 ID |
-| `data.records[].actionType` | String | 操作类型：CREATE/ASSIGN/ACCEPT/COMPLETE/REVIEW 等 |
-| `data.records[].operatorUserId` | Long | 操作人用户 ID，系统自动操作时可为 null |
-| `data.records[].operatorNickname` | String | 操作人昵称 |
-| `data.records[].fromStatus` | String | 流转前状态 |
-| `data.records[].toStatus` | String | 流转后状态 |
-| `data.records[].remark` | String | 操作备注 |
-| `data.records[].createdAt` | DateTime | 操作时间 |
-| `data.total` | Long | 总记录数 |
-| `data.size` | Integer | 每页数量 |
-| `data.current` | Integer | 当前页码 |
-| `data.pages` | Integer | 总页数 |
+| `data.records` | Array | Log list |
+| `data.records[].id` | Long | Log ID |
+| `data.records[].actionType` | String | Action type, such as `CREATE`, `ASSIGN`, `ACCEPT`, `COMPLETE`, `REVIEW` |
+| `data.records[].operatorUserId` | Long | Operator user ID, may be `null` |
+| `data.records[].operatorNickname` | String | Operator nickname, may be `null` |
+| `data.records[].fromStatus` | String | Previous status |
+| `data.records[].toStatus` | String | New status |
+| `data.records[].remark` | String | Operation remark |
+| `data.records[].createdAt` | DateTime | Operation time |
+| `data.total` | Long | Total records |
+| `data.size` | Integer | Page size |
+| `data.current` | Integer | Current page |
+| `data.pages` | Integer | Total pages |
 
-**operatorNickname 规则**:
-- 当 operatorUserId 为 null 时：operatorNickname 为 null
-- 当用户不存在时：operatorNickname 为 null
-- 当用户昵称空白时：operatorNickname 为 null
-- 当用户存在且昵称有效时：返回实际昵称
+`operatorNickname` rules:
 
-Response:
+- When `operatorUserId` is `null`, `operatorNickname` is `null`
+- When the user does not exist, `operatorNickname` is `null`
+- When the user nickname is blank, `operatorNickname` is `null`
+- Only return the actual nickname when the user exists and the nickname is non-blank
+
+Success response:
 
 ```json
 {
@@ -130,7 +239,7 @@ Response:
         "id": 1,
         "actionType": "CREATE",
         "operatorUserId": 101,
-        "operatorNickname": "普通用户小李",
+        "operatorNickname": "Reporter Li",
         "fromStatus": null,
         "toStatus": "PENDING_ASSIGN",
         "remark": "manual create",
@@ -140,7 +249,7 @@ Response:
         "id": 2,
         "actionType": "ASSIGN",
         "operatorUserId": 1,
-        "operatorNickname": "系统管理员",
+        "operatorNickname": "System Admin",
         "fromStatus": "PENDING_ASSIGN",
         "toStatus": "PENDING_PROCESS",
         "remark": "Assign to facilities maintainer",
@@ -150,7 +259,7 @@ Response:
         "id": 3,
         "actionType": "SYSTEM_AUTO",
         "operatorUserId": 999999,
-        "operatorNickname": "用户-999999",
+        "operatorNickname": null,
         "fromStatus": "PROCESSING",
         "toStatus": "DONE",
         "remark": "system auto process",
@@ -165,11 +274,19 @@ Response:
 }
 ```
 
-日志排序：按操作时间 `createdAt` 升序排列
+Sort order:
+
+- Logs are ordered by `createdAt` ascending
 
 ### Assign work order
 
 `POST /work-orders/{id}/assign`
+
+Permission:
+
+- `TENANT_ADMIN` only
+
+Request body:
 
 ```json
 {
@@ -182,9 +299,21 @@ Response:
 
 `POST /work-orders/{id}/accept`
 
+Permission:
+
+- `TENANT_ADMIN`
+- `MAINTAINER`
+
 ### Complete work order
 
 `POST /work-orders/{id}/complete`
+
+Permission:
+
+- `TENANT_ADMIN`
+- `MAINTAINER`
+
+Request body:
 
 ```json
 {
@@ -195,9 +324,21 @@ Response:
 }
 ```
 
+Note:
+
+- `processRemark` is written into the work order log remark
+- `processRemark` is not written back into the work order `description`
+
 ### Review work order
 
 `POST /work-orders/{id}/review`
+
+Permission:
+
+- `TENANT_ADMIN`
+- `AUDITOR`
+
+Request body:
 
 ```json
 {
@@ -210,40 +351,30 @@ Response:
 
 `POST /work-orders/{id}/comments`
 
-用于在工单上添加评论，报修人、维修员、管理员都可以对有权限访问的工单添加评论。评论内容独立存储，不会写回工单 description 字段。
+Creates a comment on a work order. Comment content is stored independently and is not written back into the work order `description`.
+
+Permission:
+
+- `TENANT_ADMIN` / `AUDITOR`: can comment on any work order in the tenant
+- `MAINTAINER`: can comment on assigned work orders
+- `USER`: can comment on work orders reported by self
+- Unauthorized access returns `work order not found`
 
 Request body:
 
 ```json
 {
-  "content": "请问这个问题什么时候能修好？"
+  "content": "When can this issue be fixed?"
 }
 ```
 
-**请求字段说明**:
+Request field rules:
 
-| 字段 | 类型 | 必填 | 说明 |
+| Field | Type | Required | Description |
 |------|------|------|------|
-| `content` | String | 是 | 评论内容，不能为空，最大 1000 字符 |
+| `content` | String | Yes | Comment content, cannot be blank, max length `1000` |
 
-**权限说明**：与工单详情接口权限一致，不可越权操作
-- `TENANT_ADMIN` / `AUDITOR`: 可对任意工单添加评论
-- `MAINTAINER`: 仅可对分配给自己的工单添加评论
-- 普通用户: 仅可对自己报告的工单添加评论
-- 越权操作返回 "work order not found"（不泄露工单存在信息）
-
-**响应字段说明**:
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.id` | Long | 评论 ID |
-| `data.workOrderId` | Long | 工单 ID |
-| `data.commenterUserId` | Long | 评论人用户 ID |
-| `data.commenterNickname` | String | 评论人昵称 |
-| `data.content` | String | 评论内容 |
-| `data.createdAt` | DateTime | 评论创建时间 |
-
-Success Response (HTTP 200):
+Success response:
 
 ```json
 {
@@ -253,14 +384,14 @@ Success Response (HTTP 200):
     "id": 1,
     "workOrderId": 10,
     "commenterUserId": 101,
-    "commenterNickname": "普通用户小李",
-    "content": "请问这个问题什么时候能修好？",
+    "commenterNickname": "Reporter Li",
+    "content": "When can this issue be fixed?",
     "createdAt": "2024-01-15T10:30:00"
   }
 }
 ```
 
-Error Response - Invalid content (HTTP 400):
+Validation error example, blank content:
 
 ```json
 {
@@ -270,47 +401,60 @@ Error Response - Invalid content (HTTP 400):
 }
 ```
 
+Validation error example, content too long:
+
+```json
+{
+  "code": 4001,
+  "message": "content must be at most 1000 characters",
+  "data": null
+}
+```
+
 ### List work order comments
 
 `GET /work-orders/{id}/comments?page=1&size=20`
 
-分页查询工单的评论列表。
-
 Query parameters:
-- `page`: 页码，从 1 开始，默认 1
-  - 参数校验：page < 1 时返回错误码 4001
-- `size`: 每页数量，默认 20
-  - 合法范围：1-100
-  - 参数校验：size < 1 或 size > 100 时返回错误码 4002
 
-**权限说明**：与工单详情接口权限一致，不可越权访问
-- `TENANT_ADMIN` / `AUDITOR`: 可查看任意工单的评论
-- `MAINTAINER`: 仅可查看分配给自己的工单的评论
-- 普通用户: 仅可查看自己报告的工单的评论
-- 越权访问返回 "work order not found"（不泄露工单存在信息）
+- `page`: starts from `1`, default `1`
+- `size`: default `20`, valid range `1-100`
 
-**响应字段说明**:
+Validation rules:
 
-| 字段 | 类型 | 说明 |
+- `page < 1`: returns error code `4001`
+- `size < 1` or `size > 100`: returns error code `4002`
+
+Permission:
+
+- `TENANT_ADMIN` / `AUDITOR`: can view any work order comments in the tenant
+- `MAINTAINER`: can view comments of assigned work orders
+- `USER`: can view comments of work orders reported by self
+- Unauthorized access returns `work order not found`
+
+Response fields:
+
+| Field | Type | Description |
 |------|------|------|
-| `data.records` | Array | 评论列表 |
-| `data.records[].id` | Long | 评论 ID |
-| `data.records[].workOrderId` | Long | 工单 ID |
-| `data.records[].commenterUserId` | Long | 评论人用户 ID |
-| `data.records[].commenterNickname` | String | 评论人昵称 |
-| `data.records[].content` | String | 评论内容 |
-| `data.records[].createdAt` | DateTime | 评论创建时间 |
-| `data.total` | Long | 总记录数 |
-| `data.size` | Integer | 每页数量 |
-| `data.current` | Integer | 当前页码 |
-| `data.pages` | Integer | 总页数 |
+| `data.records` | Array | Comment list |
+| `data.records[].id` | Long | Comment ID |
+| `data.records[].workOrderId` | Long | Work order ID |
+| `data.records[].commenterUserId` | Long | Commenter user ID |
+| `data.records[].commenterNickname` | String | Commenter nickname, may be `null` |
+| `data.records[].content` | String | Comment content |
+| `data.records[].createdAt` | DateTime | Creation time |
+| `data.total` | Long | Total records |
+| `data.size` | Integer | Page size |
+| `data.current` | Integer | Current page |
+| `data.pages` | Integer | Total pages |
 
-**commenterNickname 规则**:
-- 当用户不存在时：commenterNickname 为 null
-- 当用户昵称空白时：commenterNickname 为 null
-- 当用户存在且昵称有效时：返回实际昵称
+`commenterNickname` rules:
 
-Success Response (HTTP 200):
+- When the user does not exist, `commenterNickname` is `null`
+- When the user nickname is blank, `commenterNickname` is `null`
+- Only return the actual nickname when the user exists and the nickname is non-blank
+
+Success response:
 
 ```json
 {
@@ -322,24 +466,24 @@ Success Response (HTTP 200):
         "id": 1,
         "workOrderId": 10,
         "commenterUserId": 101,
-        "commenterNickname": "普通用户小李",
-        "content": "请问这个问题什么时候能修好？",
+        "commenterNickname": "Reporter Li",
+        "content": "When can this issue be fixed?",
         "createdAt": "2024-01-15T10:30:00"
       },
       {
         "id": 2,
         "workOrderId": 10,
         "commenterUserId": 2,
-        "commenterNickname": "维修人员小王",
-        "content": "我们已经安排维修人员，预计今天下午可以完成",
+        "commenterNickname": "Maintainer Wang",
+        "content": "A maintainer has been scheduled and will handle it this afternoon.",
         "createdAt": "2024-01-15T11:00:00"
       },
       {
         "id": 3,
         "workOrderId": 10,
         "commenterUserId": 1,
-        "commenterNickname": "系统管理员",
-        "content": "已确认，请用户耐心等待",
+        "commenterNickname": "System Admin",
+        "content": "Confirmed. Please wait for the repair update.",
         "createdAt": "2024-01-15T11:30:00"
       }
     ],
@@ -351,31 +495,33 @@ Success Response (HTTP 200):
 }
 ```
 
-评论排序：按创建时间 `createdAt` 升序排列
+Sort order:
 
-## 4. Report
+- Comments are ordered by `createdAt` ascending
+
+## 5. Reports
 
 ### Dashboard
 
 `GET /reports/dashboard`
 
-Suggested fields:
+Permission:
 
-- pending work order count
-- new work order count today
-- done work order count today
-- overdue work order count
-- total asset count
+- `TENANT_ADMIN`
+- `AUDITOR`
 
-## 5. Roles
+Success response:
 
-- `TENANT_ADMIN`: create asset, assign ticket, review ticket, view dashboard
-- `MAINTAINER`: accept and complete ticket
-- `AUDITOR`: review ticket, view dashboard
-- authenticated users: create ticket, view own flow in later iterations
-
-## 6. Data Scope
-
-- `TENANT_ADMIN` and `AUDITOR`: can view all work orders in the tenant
-- `MAINTAINER`: can only view assigned work orders
-- normal authenticated users: can only view work orders created by themselves
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "pendingWorkOrderCount": 12,
+    "newWorkOrderCount": 5,
+    "doneWorkOrderCount": 8,
+    "overdueWorkOrderCount": 2,
+    "totalAssetCount": 36
+  }
+}
+```
