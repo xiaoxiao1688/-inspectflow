@@ -106,6 +106,16 @@ CREATE TABLE IF NOT EXISTS work_order_log (
     KEY idx_order_log (work_order_id, created_at)
 );
 
+CREATE TABLE IF NOT EXISTS work_order_comment (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    work_order_id BIGINT NOT NULL,
+    commenter_user_id BIGINT NOT NULL,
+    content VARCHAR(1000) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_order_comment (work_order_id, created_at)
+);
+
 CREATE TABLE IF NOT EXISTS file_asset (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     tenant_id BIGINT NOT NULL,
