@@ -5,6 +5,8 @@ import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderAssignRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCreateRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderDetail;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCommentCreateRequest;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCommentResponse;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderLogResponse;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderSummary;
@@ -92,5 +94,24 @@ public class WorkOrderController {
             @Valid @RequestBody WorkOrderReviewRequest request
     ) {
         return ApiResponse.success(workOrderService.review(id, request));
+    }
+
+    @PostMapping("/{id}/comments")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
+    public ApiResponse<WorkOrderCommentResponse> createComment(
+            @PathVariable Long id,
+            @Valid @RequestBody WorkOrderCommentCreateRequest request
+    ) {
+        return ApiResponse.success(workOrderService.createComment(id, request));
+    }
+
+    @GetMapping("/{id}/comments")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
+    public ApiResponse<com.baomidou.mybatisplus.extension.plugins.pagination.Page<WorkOrderCommentResponse>> listComments(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return ApiResponse.success(workOrderService.listComments(id, page, size));
     }
 }
