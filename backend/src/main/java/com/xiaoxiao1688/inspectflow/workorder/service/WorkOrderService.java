@@ -1,6 +1,9 @@
 package com.xiaoxiao1688.inspectflow.workorder.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.xiaoxiao1688.inspectflow.auth.entity.UserAccountEntity;
+import com.xiaoxiao1688.inspectflow.auth.mapper.UserAccountMapper;
 import com.xiaoxiao1688.inspectflow.auth.model.AuthUser;
 import com.xiaoxiao1688.inspectflow.common.security.SecurityUtils;
 import com.xiaoxiao1688.inspectflow.common.exception.BusinessException;
@@ -10,10 +13,15 @@ import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderAssignRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCreateRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderDetail;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderLogResponse;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderSummary;
 import com.xiaoxiao1688.inspectflow.workorder.entity.WorkOrderEntity;
 import com.xiaoxiao1688.inspectflow.workorder.entity.WorkOrderLogEntity;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCommentCreateRequest;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCommentResponse;
+import com.xiaoxiao1688.inspectflow.workorder.entity.WorkOrderCommentEntity;
+import com.xiaoxiao1688.inspectflow.workorder.mapper.WorkOrderCommentMapper;
 import com.xiaoxiao1688.inspectflow.workorder.mapper.WorkOrderLogMapper;
 import com.xiaoxiao1688.inspectflow.workorder.mapper.WorkOrderMapper;
 import org.springframework.stereotype.Service;
@@ -22,17 +30,35 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class WorkOrderService {
 
+    private static final int DEFAULT_PAGE = 1;
+    private static final int DEFAULT_SIZE = 20;
+    private static final int MIN_SIZE = 1;
+    private static final int MAX_SIZE = 100;
+
     private final WorkOrderMapper workOrderMapper;
     private final WorkOrderLogMapper workOrderLogMapper;
+    private final WorkOrderCommentMapper workOrderCommentMapper;
+    private final UserAccountMapper userAccountMapper;
 
-    public WorkOrderService(WorkOrderMapper workOrderMapper, WorkOrderLogMapper workOrderLogMapper) {
+    public WorkOrderService(
+            WorkOrderMapper workOrderMapper,
+            WorkOrderLogMapper workOrderLogMapper,
+            WorkOrderCommentMapper workOrderCommentMapper,
+            UserAccountMapper userAccountMapper
+    ) {
         this.workOrderMapper = workOrderMapper;
         this.workOrderLogMapper = workOrderLogMapper;
+        this.workOrderCommentMapper = workOrderCommentMapper;
+        this.userAccountMapper = userAccountMapper;
     }
 
     @Transactional
@@ -95,6 +121,49 @@ public class WorkOrderService {
         return toDetail(getRequired(id, SecurityUtils.currentUser()));
     }
 
+    public Page<WorkOrderLogResponse> listLogs(Long id, int page, int size) {
+        if (page < 1) {
+            throw new BusinessException(4001, "page must be >= 1");
+        }
+        if (size < MIN_SIZE || size > MAX_SIZE) {
+            throw new BusinessException(4002, "size must be between " + MIN_SIZE + " and " + MAX_SIZE);
+        }
+
+        WorkOrderEntity workOrder = getRequired(id, SecurityUtils.currentUser());
+
+        Page<WorkOrderLogEntity> logPage = new Page<>(page, size);
+        LambdaQueryWrapper<WorkOrderLogEntity> wrapper = new LambdaQueryWrapper<WorkOrderLogEntity>()
+                .eq(WorkOrderLogEntity::getWorkOrderId, workOrder.getId())
+                .eq(WorkOrderLogEntity::getTenantId, workOrder.getTenantId())
+                .orderByAsc(WorkOrderLogEntity::getCreatedAt);
+
+        workOrderLogMapper.selectPage(logPage, wrapper);
+
+        Map<Long, UserAccountEntity> userMap = Map.of();
+        if (!logPage.getRecords().isEmpty()) {
+            Set<Long> operatorIds = logPage.getRecords().stream()
+                    .map(WorkOrderLogEntity::getOperatorUserId)
+                    .filter(userId -> userId != null)
+                    .collect(Collectors.toSet());
+            if (!operatorIds.isEmpty()) {
+                List<UserAccountEntity> users = userAccountMapper.selectBatchIds(operatorIds);
+                userMap = users.stream()
+                        .collect(Collectors.toMap(UserAccountEntity::getId, Function.identity()));
+            }
+        }
+
+        List<WorkOrderLogResponse> records = logPage.getRecords().stream()
+                .map(log -> toLogResponse(log, userMap))
+                .toList();
+
+        Page<WorkOrderLogResponse> result = new Page<>();
+        result.setCurrent(logPage.getCurrent());
+        result.setSize(logPage.getSize());
+        result.setTotal(logPage.getTotal());
+        result.setRecords(records);
+        return result;
+    }
+
     @Transactional
     public WorkOrderDetail assign(Long id, WorkOrderAssignRequest request) {
         WorkOrderEntity entity = getRequired(id, SecurityUtils.currentUser());
@@ -133,7 +202,6 @@ public class WorkOrderService {
         String fromStatus = entity.getStatus();
         entity.setStatus("PENDING_REVIEW");
         entity.setCompletedAt(LocalDateTime.now());
-        entity.setDescription(request.processRemark());
         workOrderMapper.updateById(entity);
         appendLog(entity, "COMPLETE", fromStatus, entity.getStatus(), request.processRemark());
         return toDetail(entity);
@@ -149,6 +217,80 @@ public class WorkOrderService {
         workOrderMapper.updateById(entity);
         appendLog(entity, "REVIEW", fromStatus, entity.getStatus(), request.remark());
         return toDetail(entity);
+    }
+
+    @Transactional
+    public WorkOrderCommentResponse createComment(Long workOrderId, WorkOrderCommentCreateRequest request) {
+        AuthUser currentUser = SecurityUtils.currentUser();
+        WorkOrderEntity workOrder = getRequired(workOrderId, currentUser);
+
+        WorkOrderCommentEntity comment = new WorkOrderCommentEntity();
+        comment.setTenantId(workOrder.getTenantId());
+        comment.setWorkOrderId(workOrder.getId());
+        comment.setCommenterUserId(currentUser.userId());
+        comment.setContent(request.content());
+        workOrderCommentMapper.insert(comment);
+
+        return toCommentResponse(comment, Map.of(currentUser.userId(), getUserById(currentUser.userId())));
+    }
+
+    public Page<WorkOrderCommentResponse> listComments(Long workOrderId, int page, int size) {
+        if (page < 1) {
+            throw new BusinessException(4001, "page must be >= 1");
+        }
+        if (size < MIN_SIZE || size > MAX_SIZE) {
+            throw new BusinessException(4002, "size must be between " + MIN_SIZE + " and " + MAX_SIZE);
+        }
+
+        WorkOrderEntity workOrder = getRequired(workOrderId, SecurityUtils.currentUser());
+
+        Page<WorkOrderCommentEntity> commentPage = new Page<>(page, size);
+        LambdaQueryWrapper<WorkOrderCommentEntity> wrapper = new LambdaQueryWrapper<WorkOrderCommentEntity>()
+                .eq(WorkOrderCommentEntity::getWorkOrderId, workOrder.getId())
+                .eq(WorkOrderCommentEntity::getTenantId, workOrder.getTenantId())
+                .orderByAsc(WorkOrderCommentEntity::getCreatedAt);
+
+        workOrderCommentMapper.selectPage(commentPage, wrapper);
+
+        Map<Long, UserAccountEntity> userMap = Map.of();
+        if (!commentPage.getRecords().isEmpty()) {
+            Set<Long> commenterIds = commentPage.getRecords().stream()
+                    .map(WorkOrderCommentEntity::getCommenterUserId)
+                    .filter(userId -> userId != null)
+                    .collect(Collectors.toSet());
+            if (!commenterIds.isEmpty()) {
+                List<UserAccountEntity> users = userAccountMapper.selectBatchIds(commenterIds);
+                userMap = users.stream()
+                        .collect(Collectors.toMap(UserAccountEntity::getId, Function.identity()));
+            }
+        }
+
+        List<WorkOrderCommentResponse> records = commentPage.getRecords().stream()
+                .map(comment -> toCommentResponse(comment, userMap))
+                .toList();
+
+        Page<WorkOrderCommentResponse> result = new Page<>();
+        result.setCurrent(commentPage.getCurrent());
+        result.setSize(commentPage.getSize());
+        result.setTotal(commentPage.getTotal());
+        result.setRecords(records);
+        return result;
+    }
+
+    private UserAccountEntity getUserById(Long userId) {
+        return userAccountMapper.selectById(userId);
+    }
+
+    private WorkOrderCommentResponse toCommentResponse(WorkOrderCommentEntity entity, Map<Long, UserAccountEntity> userMap) {
+        String nickname = resolveOperatorNickname(entity.getCommenterUserId(), userMap);
+        return new WorkOrderCommentResponse(
+                entity.getId(),
+                entity.getWorkOrderId(),
+                entity.getCommenterUserId(),
+                nickname,
+                entity.getContent(),
+                entity.getCreatedAt()
+        );
     }
 
     private WorkOrderEntity getRequired(Long id, AuthUser currentUser) {
@@ -234,6 +376,35 @@ public class WorkOrderService {
                 entity.getAssigneeUserId(),
                 entity.getCreatedAt()
         );
+    }
+
+    private WorkOrderLogResponse toLogResponse(WorkOrderLogEntity entity, Map<Long, UserAccountEntity> userMap) {
+        String nickname = resolveOperatorNickname(entity.getOperatorUserId(), userMap);
+        return new WorkOrderLogResponse(
+                entity.getId(),
+                entity.getActionType(),
+                entity.getOperatorUserId(),
+                nickname,
+                entity.getFromStatus(),
+                entity.getToStatus(),
+                entity.getRemark(),
+                entity.getCreatedAt()
+        );
+    }
+
+    private String resolveOperatorNickname(Long operatorUserId, Map<Long, UserAccountEntity> userMap) {
+        if (operatorUserId == null) {
+            return null;
+        }
+        UserAccountEntity user = userMap.get(operatorUserId);
+        if (user == null) {
+            return null;
+        }
+        String nickname = user.getNickname();
+        if (nickname == null || nickname.isBlank()) {
+            return null;
+        }
+        return nickname;
     }
 
     private String generateOrderNo() {
