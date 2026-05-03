@@ -11,6 +11,7 @@ public record WorkOrderSummary(
         String status,
         Long reporterUserId,
         Long assigneeUserId,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        Integer complianceRisk
 ) {
 }
