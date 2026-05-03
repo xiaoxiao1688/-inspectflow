@@ -1,6 +1,7 @@
 package com.xiaoxiao1688.inspectflow.workorder.controller;
 
 import com.xiaoxiao1688.inspectflow.common.api.ApiResponse;
+import com.xiaoxiao1688.inspectflow.workorder.dto.ComplianceReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderAssignRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCreateRequest;
@@ -94,6 +95,15 @@ public class WorkOrderController {
             @Valid @RequestBody WorkOrderReviewRequest request
     ) {
         return ApiResponse.success(workOrderService.review(id, request));
+    }
+
+    @PostMapping("/{id}/compliance-review")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','AUDITOR')")
+    public ApiResponse<WorkOrderDetail> complianceReview(
+            @PathVariable Long id,
+            @Valid @RequestBody ComplianceReviewRequest request
+    ) {
+        return ApiResponse.success(workOrderService.complianceReview(id, request));
     }
 
     @PostMapping("/{id}/comments")

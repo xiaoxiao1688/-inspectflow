@@ -2,6 +2,8 @@ package com.xiaoxiao1688.inspectflow.workorder.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.xiaoxiao1688.inspectflow.asset.entity.AssetEntity;
+import com.xiaoxiao1688.inspectflow.asset.mapper.AssetMapper;
 import com.xiaoxiao1688.inspectflow.auth.entity.UserAccountEntity;
 import com.xiaoxiao1688.inspectflow.auth.mapper.UserAccountMapper;
 import com.xiaoxiao1688.inspectflow.auth.model.AuthUser;
@@ -9,6 +11,8 @@ import com.xiaoxiao1688.inspectflow.common.security.SecurityUtils;
 import com.xiaoxiao1688.inspectflow.common.exception.BusinessException;
 import com.xiaoxiao1688.inspectflow.inspection.entity.InspectionRecordEntity;
 import com.xiaoxiao1688.inspectflow.inspection.entity.InspectionTaskEntity;
+import com.xiaoxiao1688.inspectflow.workorder.dto.AssetCalibrationInfo;
+import com.xiaoxiao1688.inspectflow.workorder.dto.ComplianceReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderAssignRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCreateRequest;
@@ -27,10 +31,13 @@ import com.xiaoxiao1688.inspectflow.workorder.mapper.WorkOrderMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
@@ -43,27 +50,35 @@ public class WorkOrderService {
     private static final int DEFAULT_SIZE = 20;
     private static final int MIN_SIZE = 1;
     private static final int MAX_SIZE = 100;
+    private static final int CALIBRATION_EXPIRY_WARNING_DAYS = 7;
 
     private final WorkOrderMapper workOrderMapper;
     private final WorkOrderLogMapper workOrderLogMapper;
     private final WorkOrderCommentMapper workOrderCommentMapper;
     private final UserAccountMapper userAccountMapper;
+    private final AssetMapper assetMapper;
 
     public WorkOrderService(
             WorkOrderMapper workOrderMapper,
             WorkOrderLogMapper workOrderLogMapper,
             WorkOrderCommentMapper workOrderCommentMapper,
-            UserAccountMapper userAccountMapper
+            UserAccountMapper userAccountMapper,
+            AssetMapper assetMapper
     ) {
         this.workOrderMapper = workOrderMapper;
         this.workOrderLogMapper = workOrderLogMapper;
         this.workOrderCommentMapper = workOrderCommentMapper;
         this.userAccountMapper = userAccountMapper;
+        this.assetMapper = assetMapper;
     }
 
     @Transactional
     public WorkOrderDetail create(WorkOrderCreateRequest request) {
         AuthUser currentUser = SecurityUtils.currentUser();
+        if (request.assetId() != null && getScopedAsset(currentUser.tenantId(), request.assetId()) == null) {
+            throw new BusinessException("asset not found");
+        }
+
         WorkOrderEntity entity = new WorkOrderEntity();
         entity.setTenantId(currentUser.tenantId());
         entity.setProjectId(1L);
@@ -76,8 +91,16 @@ public class WorkOrderService {
         entity.setStatus("PENDING_ASSIGN");
         entity.setReporterUserId(currentUser.userId());
         entity.setDeleted(0);
+        
+        checkAndSetComplianceRisk(entity);
+        
         workOrderMapper.insert(entity);
-        appendLog(entity, "CREATE", null, entity.getStatus(), "manual create");
+        
+        String logRemark = "manual create";
+        if (entity.getComplianceRisk() != null && entity.getComplianceRisk() == 1) {
+            logRemark += " [COMPLIANCE RISK: " + entity.getComplianceRiskReason() + "]";
+        }
+        appendLog(entity, "CREATE", null, entity.getStatus(), logRemark);
         return toDetail(entity);
     }
 
@@ -199,6 +222,18 @@ public class WorkOrderService {
         WorkOrderEntity entity = getRequired(id, currentUser);
         assertStatus(entity, "PROCESSING");
         assertCanProcess(entity, currentUser);
+        
+        if (entity.getAssetId() != null) {
+            checkAndSetComplianceRisk(entity);
+            workOrderMapper.updateById(entity);
+        }
+        
+        if (Boolean.TRUE.equals(isComplianceRisk(entity))) {
+            throw new BusinessException(4100, 
+                "Cannot complete work order: " + entity.getComplianceRiskReason() + 
+                ". Please resolve the compliance risk or request compliance review first.");
+        }
+        
         String fromStatus = entity.getStatus();
         entity.setStatus("PENDING_REVIEW");
         entity.setCompletedAt(LocalDateTime.now());
@@ -352,6 +387,8 @@ public class WorkOrderService {
     }
 
     private WorkOrderDetail toDetail(WorkOrderEntity entity) {
+        AssetCalibrationInfo calibrationInfo = buildCalibrationInfo(entity.getTenantId(), entity.getAssetId());
+        
         return new WorkOrderDetail(
                 entity.getId(),
                 entity.getOrderNo(),
@@ -360,7 +397,10 @@ public class WorkOrderService {
                 entity.getDescription(),
                 entity.getPriority(),
                 entity.getStatus(),
-                entity.getAssigneeUserId()
+                entity.getAssigneeUserId(),
+                entity.getComplianceRisk(),
+                entity.getComplianceRiskReason(),
+                calibrationInfo
         );
     }
 
@@ -374,7 +414,8 @@ public class WorkOrderService {
                 entity.getStatus(),
                 entity.getReporterUserId(),
                 entity.getAssigneeUserId(),
-                entity.getCreatedAt()
+                entity.getCreatedAt(),
+                entity.getComplianceRisk()
         );
     }
 
@@ -407,6 +448,130 @@ public class WorkOrderService {
         return nickname;
     }
 
+    private void checkAndSetComplianceRisk(WorkOrderEntity entity) {
+        AssetEntity asset = getScopedAsset(entity.getTenantId(), entity.getAssetId());
+        if (asset == null || asset.getNeedsCalibration() == null || asset.getNeedsCalibration() != 1) {
+            applyComplianceRisk(entity, 0, null);
+            return;
+        }
+
+        LocalDate today = LocalDate.now();
+        LocalDate dueDate = asset.getCalibrationDueDate();
+
+        if (dueDate == null) {
+            applyComplianceRisk(entity, 1, "Asset requires calibration but no calibration due date set");
+            return;
+        }
+
+        if (dueDate.isBefore(today)) {
+            long daysExpired = ChronoUnit.DAYS.between(dueDate, today);
+            applyComplianceRisk(entity, 1, "Asset calibration expired " + daysExpired + " days ago. Certificate: "
+                    + (asset.getCertificateNumber() != null ? asset.getCertificateNumber() : "N/A"));
+        } else if (ChronoUnit.DAYS.between(today, dueDate) <= CALIBRATION_EXPIRY_WARNING_DAYS) {
+            applyComplianceRisk(entity, 1, "Asset calibration will expire in "
+                    + ChronoUnit.DAYS.between(today, dueDate) + " days. Certificate: "
+                    + (asset.getCertificateNumber() != null ? asset.getCertificateNumber() : "N/A"));
+        } else {
+            applyComplianceRisk(entity, 0, null);
+        }
+    }
+    
+    private Boolean isComplianceRisk(WorkOrderEntity entity) {
+        if (entity.getComplianceRisk() == null || entity.getComplianceRisk() != 1) {
+            return false;
+        }
+        return entity.getComplianceReviewedAt() == null;
+    }
+    
+    private AssetCalibrationInfo buildCalibrationInfo(Long tenantId, Long assetId) {
+        AssetEntity asset = getScopedAsset(tenantId, assetId);
+        if (asset == null) {
+            return null;
+        }
+        
+        LocalDate today = LocalDate.now();
+        LocalDate dueDate = asset.getCalibrationDueDate();
+        Boolean isExpired = null;
+        Long daysUntilExpiry = null;
+        
+        if (dueDate != null) {
+            isExpired = dueDate.isBefore(today);
+            daysUntilExpiry = ChronoUnit.DAYS.between(today, dueDate);
+        }
+        
+        return new AssetCalibrationInfo(
+                asset.getId(),
+                asset.getName(),
+                asset.getCode(),
+                asset.getNeedsCalibration(),
+                dueDate,
+                asset.getCertificateNumber(),
+                isExpired,
+                daysUntilExpiry
+        );
+    }
+
+    private AssetEntity getScopedAsset(Long tenantId, Long assetId) {
+        if (tenantId == null || assetId == null) {
+            return null;
+        }
+        return assetMapper.selectOne(new LambdaQueryWrapper<AssetEntity>()
+                .eq(AssetEntity::getId, assetId)
+                .eq(AssetEntity::getTenantId, tenantId)
+                .eq(AssetEntity::getDeleted, 0)
+                .last("limit 1"));
+    }
+
+    private void applyComplianceRisk(WorkOrderEntity entity, int complianceRisk, String complianceRiskReason) {
+        boolean riskChanged = !Objects.equals(entity.getComplianceRisk(), complianceRisk);
+        boolean reasonChanged = !Objects.equals(entity.getComplianceRiskReason(), complianceRiskReason);
+
+        entity.setComplianceRisk(complianceRisk);
+        entity.setComplianceRiskReason(complianceRiskReason);
+
+        if (complianceRisk != 1 || riskChanged || reasonChanged) {
+            entity.setComplianceReviewedAt(null);
+            entity.setComplianceReviewerUserId(null);
+        }
+    }
+    
+    @Transactional
+    public WorkOrderDetail complianceReview(Long id, ComplianceReviewRequest request) {
+        AuthUser currentUser = SecurityUtils.currentUser();
+        WorkOrderEntity entity = getRequired(id, currentUser);
+
+        checkAndSetComplianceRisk(entity);
+        if (entity.getComplianceRisk() == null || entity.getComplianceRisk() != 1) {
+            workOrderMapper.updateById(entity);
+            throw new BusinessException(4101, "Work order has no compliance risk to review");
+        }
+
+        if (!SecurityUtils.hasAnyRole("TENANT_ADMIN", "AUDITOR")) {
+            throw new BusinessException(4030, "Only TENANT_ADMIN or AUDITOR can perform compliance review");
+        }
+        
+        String fromStatus = entity.getStatus();
+        String actionType;
+        String logRemark;
+        
+        if (request.approved()) {
+            entity.setComplianceReviewedAt(LocalDateTime.now());
+            entity.setComplianceReviewerUserId(currentUser.userId());
+            actionType = "COMPLIANCE_APPROVED";
+            logRemark = "Compliance risk approved: " + request.remark();
+        } else {
+            entity.setComplianceReviewedAt(null);
+            entity.setComplianceReviewerUserId(null);
+            actionType = "COMPLIANCE_REJECTED";
+            logRemark = "Compliance risk rejected: " + request.remark();
+        }
+        
+        workOrderMapper.updateById(entity);
+        appendLog(entity, actionType, fromStatus, entity.getStatus(), logRemark);
+        
+        return toDetail(entity);
+    }
+    
     private String generateOrderNo() {
         return "WO"
                 + DateTimeFormatter.ofPattern("yyyyMMddHHmmss").format(LocalDateTime.now())

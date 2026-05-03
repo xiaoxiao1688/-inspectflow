@@ -67,6 +67,9 @@ CREATE TABLE asset (
     location VARCHAR(255),
     owner_user_id BIGINT,
     status VARCHAR(16) NOT NULL DEFAULT 'ENABLED',
+    needs_calibration TINYINT NOT NULL DEFAULT 0,
+    calibration_due_date DATE,
+    certificate_number VARCHAR(64),
     deleted TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -89,11 +92,16 @@ CREATE TABLE work_order (
     accepted_at DATETIME,
     completed_at DATETIME,
     reviewed_at DATETIME,
+    compliance_risk TINYINT NOT NULL DEFAULT 0,
+    compliance_risk_reason VARCHAR(500),
+    compliance_reviewed_at DATETIME,
+    compliance_reviewer_user_id BIGINT,
     deleted TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uk_tenant_order_no (tenant_id, order_no),
-    KEY idx_work_order_query (tenant_id, project_id, assignee_user_id, status)
+    KEY idx_work_order_query (tenant_id, project_id, assignee_user_id, status),
+    KEY idx_work_order_compliance (tenant_id, compliance_risk)
 );
 
 CREATE TABLE work_order_log (

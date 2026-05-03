@@ -40,6 +40,9 @@ public class AssetService {
         entity.setLocation(request.location());
         entity.setOwnerUserId(request.ownerUserId());
         entity.setStatus("ENABLED");
+        entity.setNeedsCalibration(request.needsCalibration() != null ? request.needsCalibration() : 0);
+        entity.setCalibrationDueDate(request.calibrationDueDate());
+        entity.setCertificateNumber(request.certificateNumber());
         entity.setDeleted(0);
         assetMapper.insert(entity);
         return toResponse(entity);
@@ -69,7 +72,10 @@ public class AssetService {
                 entity.getCategory(),
                 entity.getLocation(),
                 entity.getOwnerUserId(),
-                entity.getStatus()
+                entity.getStatus(),
+                entity.getNeedsCalibration(),
+                entity.getCalibrationDueDate(),
+                entity.getCertificateNumber()
         );
     }
 }

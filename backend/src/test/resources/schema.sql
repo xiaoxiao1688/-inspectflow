@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS asset (
     location VARCHAR(255),
     owner_user_id BIGINT,
     status VARCHAR(16) NOT NULL DEFAULT 'ENABLED',
+    needs_calibration TINYINT NOT NULL DEFAULT 0,
+    calibration_due_date DATE,
+    certificate_number VARCHAR(64),
     deleted TINYINT NOT NULL DEFAULT 0,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -86,11 +89,16 @@ CREATE TABLE IF NOT EXISTS work_order (
     accepted_at TIMESTAMP,
     completed_at TIMESTAMP,
     reviewed_at TIMESTAMP,
+    compliance_risk TINYINT NOT NULL DEFAULT 0,
+    compliance_risk_reason VARCHAR(500),
+    compliance_reviewed_at TIMESTAMP,
+    compliance_reviewer_user_id BIGINT,
     deleted TINYINT NOT NULL DEFAULT 0,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uk_tenant_order_no (tenant_id, order_no),
-    KEY idx_work_order_query (tenant_id, project_id, assignee_user_id, status)
+    KEY idx_work_order_query (tenant_id, project_id, assignee_user_id, status),
+    KEY idx_work_order_compliance (tenant_id, compliance_risk)
 );
 
 CREATE TABLE IF NOT EXISTS work_order_log (
