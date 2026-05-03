@@ -8,6 +8,9 @@ public record WorkOrderDetail(
         String description,
         String priority,
         String status,
-        Long assigneeUserId
+        Long assigneeUserId,
+        Integer complianceRisk,
+        String complianceRiskReason,
+        AssetCalibrationInfo calibrationInfo
 ) {
 }

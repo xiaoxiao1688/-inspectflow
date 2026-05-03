@@ -1,10 +1,14 @@
 package com.xiaoxiao1688.inspectflow.workorder.controller;
 
 import com.xiaoxiao1688.inspectflow.common.api.ApiResponse;
+import com.xiaoxiao1688.inspectflow.workorder.dto.ComplianceReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderActionRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderAssignRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCreateRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderDetail;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCommentCreateRequest;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderCommentResponse;
+import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderLogResponse;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderReviewRequest;
 import com.xiaoxiao1688.inspectflow.workorder.dto.WorkOrderSummary;
 import com.xiaoxiao1688.inspectflow.workorder.service.WorkOrderService;
@@ -50,6 +54,16 @@ public class WorkOrderController {
         return ApiResponse.success(workOrderService.detail(id));
     }
 
+    @GetMapping("/{id}/logs")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
+    public ApiResponse<com.baomidou.mybatisplus.extension.plugins.pagination.Page<WorkOrderLogResponse>> listLogs(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return ApiResponse.success(workOrderService.listLogs(id, page, size));
+    }
+
     @PostMapping("/{id}/assign")
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     public ApiResponse<WorkOrderDetail> assign(
@@ -81,5 +95,33 @@ public class WorkOrderController {
             @Valid @RequestBody WorkOrderReviewRequest request
     ) {
         return ApiResponse.success(workOrderService.review(id, request));
+    }
+
+    @PostMapping("/{id}/compliance-review")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','AUDITOR')")
+    public ApiResponse<WorkOrderDetail> complianceReview(
+            @PathVariable Long id,
+            @Valid @RequestBody ComplianceReviewRequest request
+    ) {
+        return ApiResponse.success(workOrderService.complianceReview(id, request));
+    }
+
+    @PostMapping("/{id}/comments")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
+    public ApiResponse<WorkOrderCommentResponse> createComment(
+            @PathVariable Long id,
+            @Valid @RequestBody WorkOrderCommentCreateRequest request
+    ) {
+        return ApiResponse.success(workOrderService.createComment(id, request));
+    }
+
+    @GetMapping("/{id}/comments")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN','MAINTAINER','AUDITOR','USER')")
+    public ApiResponse<com.baomidou.mybatisplus.extension.plugins.pagination.Page<WorkOrderCommentResponse>> listComments(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return ApiResponse.success(workOrderService.listComments(id, page, size));
     }
 }
