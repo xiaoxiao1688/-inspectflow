@@ -24,5 +24,9 @@ public class WorkOrderEntity extends BaseEntity {
     private LocalDateTime acceptedAt;
     private LocalDateTime completedAt;
     private LocalDateTime reviewedAt;
+    private Integer complianceRisk;
+    private String complianceRiskReason;
+    private LocalDateTime complianceReviewedAt;
+    private Long complianceReviewerUserId;
     private Integer deleted;
 }

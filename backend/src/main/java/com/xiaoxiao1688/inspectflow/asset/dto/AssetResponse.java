@@ -1,5 +1,7 @@
 package com.xiaoxiao1688.inspectflow.asset.dto;
 
+import java.time.LocalDate;
+
 public record AssetResponse(
         Long id,
         String name,
@@ -7,7 +9,10 @@ public record AssetResponse(
         String category,
         String location,
         Long ownerUserId,
-        String status
+        String status,
+        Integer needsCalibration,
+        LocalDate calibrationDueDate,
+        String certificateNumber
 ) {
 }
 
