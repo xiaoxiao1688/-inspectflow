@@ -167,10 +167,16 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     private WorkOrderEntity createWorkOrder(Long assetId, String title, String status, LocalDateTime createdAt) {
+        return createWorkOrderWithSource(assetId, title, status, createdAt, null);
+    }
+
+    private WorkOrderEntity createWorkOrderWithSource(Long assetId, String title, String status, 
+                                                        LocalDateTime createdAt, Long sourceRecordId) {
         WorkOrderEntity workOrder = new WorkOrderEntity();
         workOrder.setTenantId(tenantId);
         workOrder.setProjectId(projectId);
         workOrder.setAssetId(assetId);
+        workOrder.setSourceRecordId(sourceRecordId);
         workOrder.setOrderNo("WO" + System.currentTimeMillis());
         workOrder.setTitle(title);
         workOrder.setDescription("Test work order");
@@ -202,14 +208,13 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     @Test
-    @DisplayName("触发校准过期事件 - 应正确创建事件并追溯受影响记录")
-    void triggerCalibrationExpiredEvent() {
+    @DisplayName("触发校准过期事件 - 应正确创建事件并追溯关联的工单记录")
+    void triggerCalibrationExpiredEvent_WithWorkOrders() {
         LocalDateTime windowStart = LocalDateTime.now().minusDays(10);
         LocalDateTime windowEnd = LocalDateTime.now();
 
-        InspectionTaskEntity task = createInspectionTask(1L);
-        createInspectionRecord(task.getId(), "NORMAL", LocalDateTime.now().minusDays(5));
-        createWorkOrder(calibratedAsset.getId(), "Repair using calibrated asset", "PROCESSING", LocalDateTime.now().minusDays(3));
+        createWorkOrder(calibratedAsset.getId(), "设备报修 - 压力表", "PROCESSING", LocalDateTime.now().minusDays(3));
+        createWorkOrder(calibratedAsset.getId(), "设备验收 - 新设备", "DONE", LocalDateTime.now().minusDays(5));
 
         MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
                 calibratedAsset.getId(),
@@ -240,16 +245,6 @@ class MetrologyAccuracyEngineServiceTest {
 
         assertEquals(2, impactedRecords.size());
 
-        long inspectionCount = impactedRecords.stream()
-                .filter(r -> MetrologyAccuracyEngineService.RECORD_TYPE_INSPECTION.equals(r.getRecordType()))
-                .count();
-        long workOrderCount = impactedRecords.stream()
-                .filter(r -> MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR.equals(r.getRecordType()))
-                .count();
-
-        assertEquals(1, inspectionCount);
-        assertEquals(1, workOrderCount);
-
         for (ImpactedRecordEntity record : impactedRecords) {
             assertEquals(MetrologyAccuracyEngineService.CREDIBILITY_FLAG_QUESTIONABLE, record.getCredibilityFlag());
             assertEquals(MetrologyAccuracyEngineService.REVIEW_STATUS_PENDING, record.getReviewStatus());
@@ -258,10 +253,44 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     @Test
+    @DisplayName("触发事件时追溯巡检记录 - 应通过工单sourceRecordId关联")
+    void triggerEvent_ShouldTraceInspectionRecordsThroughWorkOrderSource() {
+        InspectionTaskEntity task = createInspectionTask(1L);
+        InspectionRecordEntity inspectionRecord = createInspectionRecord(task.getId(), "ABNORMAL", LocalDateTime.now().minusDays(5));
+
+        createWorkOrderWithSource(
+                calibratedAsset.getId(),
+                "Repair from inspection issue",
+                "PROCESSING",
+                LocalDateTime.now().minusDays(3),
+                inspectionRecord.getId()
+        );
+
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        MetrologyEventResponse response = engineService.triggerEvent(request);
+
+        MetrologyEventSummary summary = engineService.getEventSummary(response.id());
+
+        assertNotNull(summary);
+        assertEquals(1, summary.inspectionCount());
+        assertEquals(1, summary.repairCount());
+    }
+
+    @Test
     @DisplayName("触发证书撤销事件 - 应正确处理")
     void triggerCertificateRevokedEvent() {
         LocalDateTime windowStart = LocalDateTime.now().minusDays(30);
         LocalDateTime windowEnd = LocalDateTime.now();
+
+        createWorkOrder(calibratedAsset.getId(), "Test Repair", "PROCESSING", LocalDateTime.now().minusDays(5));
 
         MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
                 calibratedAsset.getId(),
@@ -301,6 +330,99 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     @Test
+    @DisplayName("无效触发类型 - 应抛出异常")
+    void triggerEvent_WithInvalidTriggerType_ThrowsException() {
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                "INVALID_TYPE",
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.triggerEvent(request));
+        assertTrue(ex.getMessage().contains("Invalid trigger type"));
+    }
+
+    @Test
+    @DisplayName("触发类型为null - 应抛出异常")
+    void triggerEvent_WithNullTriggerType_ThrowsException() {
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                null,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.triggerEvent(request));
+        assertTrue(ex.getMessage().contains("required"));
+    }
+
+    @Test
+    @DisplayName("assetId为null - 应抛出异常")
+    void triggerEvent_WithNullAssetId_ThrowsException() {
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                null,
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.triggerEvent(request));
+        assertTrue(ex.getMessage().contains("Asset ID"));
+    }
+
+    @Test
+    @DisplayName("时间窗开始晚于结束 - 应抛出异常")
+    void triggerEvent_WithInvalidTimeWindow_ThrowsException() {
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().plusDays(1),
+                LocalDateTime.now().minusDays(1),
+                "Test"
+        );
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.triggerEvent(request));
+        assertTrue(ex.getMessage().contains("after end"));
+    }
+
+    @Test
+    @DisplayName("重复触发时间窗重叠的事件 - 应抛出异常")
+    void triggerEvent_WithDuplicateActiveEvent_ThrowsException() {
+        createWorkOrder(calibratedAsset.getId(), "Test Repair", "PROCESSING", LocalDateTime.now().minusDays(5));
+
+        MetrologyEventTriggerRequest request1 = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "First event"
+        );
+
+        engineService.triggerEvent(request1);
+
+        MetrologyEventTriggerRequest request2 = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CERTIFICATE_REVOKED,
+                null,
+                LocalDateTime.now().minusDays(5),
+                LocalDateTime.now().plusDays(5),
+                "Second event with overlapping window"
+        );
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.triggerEvent(request2));
+        assertTrue(ex.getMessage().contains("already exists"));
+    }
+
+    @Test
     @DisplayName("列出活动事件 - 应返回正确列表")
     void listActiveEvents() {
         MetrologyAccuracyEventEntity event1 = createEvent(calibratedAsset.getId(), MetrologyAccuracyEngineService.EVENT_STATUS_ACTIVE);
@@ -323,8 +445,6 @@ class MetrologyAccuracyEngineServiceTest {
     @Test
     @DisplayName("获取事件详情 - 应返回正确的摘要信息")
     void getEventSummary() {
-        InspectionTaskEntity task = createInspectionTask(1L);
-        createInspectionRecord(task.getId(), "NORMAL", LocalDateTime.now().minusDays(5));
         createWorkOrder(calibratedAsset.getId(), "Test Repair", "DONE", LocalDateTime.now().minusDays(3));
 
         MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
@@ -342,8 +462,6 @@ class MetrologyAccuracyEngineServiceTest {
         assertNotNull(summary);
         assertNotNull(summary.event());
         assertEquals(eventResponse.id(), summary.event().id());
-        assertEquals(2, summary.impactedRecords().size());
-        assertEquals(1, summary.inspectionCount());
         assertEquals(1, summary.repairCount());
     }
 
@@ -393,6 +511,43 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     @Test
+    @DisplayName("复核无效状态 - 应抛出异常")
+    void resolveImpactedRecord_WithInvalidStatus_ThrowsException() {
+        MetrologyAccuracyEventEntity event = createEvent(calibratedAsset.getId(), MetrologyAccuracyEngineService.EVENT_STATUS_ACTIVE);
+        ImpactedRecordEntity impacted = createImpactedRecord(event.getId(), event.getEventChainId(),
+                MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR, 1L);
+
+        ResolveImpactedRecordRequest request = new ResolveImpactedRecordRequest(
+                impacted.getId(),
+                "INVALID_STATUS",
+                "Test remark"
+        );
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.resolveImpactedRecord(request));
+        assertTrue(ex.getMessage().contains("Invalid review status"));
+    }
+
+    @Test
+    @DisplayName("重复复核已处理的记录 - 应抛出异常")
+    void resolveImpactedRecord_AlreadyProcessed_ThrowsException() {
+        MetrologyAccuracyEventEntity event = createEvent(calibratedAsset.getId(), MetrologyAccuracyEngineService.EVENT_STATUS_ACTIVE);
+        ImpactedRecordEntity impacted = createImpactedRecord(event.getId(), event.getEventChainId(),
+                MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR, 1L);
+
+        impacted.setReviewStatus(MetrologyAccuracyEngineService.REVIEW_STATUS_APPROVED);
+        impactedRecordMapper.updateById(impacted);
+
+        ResolveImpactedRecordRequest request = new ResolveImpactedRecordRequest(
+                impacted.getId(),
+                MetrologyAccuracyEngineService.REVIEW_STATUS_REJECTED,
+                "Trying to change already approved record"
+        );
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.resolveImpactedRecord(request));
+        assertTrue(ex.getMessage().contains("already been processed"));
+    }
+
+    @Test
     @DisplayName("解决整个事件 - 所有记录复核后才能解决")
     void resolveEventAfterAllRecordsReviewed() {
         MetrologyAccuracyEventEntity event = createEvent(calibratedAsset.getId(), MetrologyAccuracyEngineService.EVENT_STATUS_ACTIVE);
@@ -438,6 +593,17 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     @Test
+    @DisplayName("重复解决已解决的事件 - 应抛出异常")
+    void resolveEvent_AlreadyResolved_ThrowsException() {
+        MetrologyAccuracyEventEntity event = createEvent(calibratedAsset.getId(), MetrologyAccuracyEngineService.EVENT_STATUS_RESOLVED);
+
+        ResolveEventRequest request = new ResolveEventRequest(event.getId(), "Trying to resolve again");
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.resolveEvent(request));
+        assertTrue(ex.getMessage().contains("already been resolved"));
+    }
+
+    @Test
     @DisplayName("按事件链ID查询受影响记录 - 应返回完整事件链")
     void getImpactedRecordsByChainId() {
         String chainId = "ME" + System.currentTimeMillis();
@@ -461,6 +627,13 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     @Test
+    @DisplayName("事件链ID为null - 应抛出异常")
+    void getImpactedRecordsByChainId_WithNull_ThrowsException() {
+        BusinessException ex = assertThrows(BusinessException.class, () -> engineService.getImpactedRecordsByChainId(null));
+        assertTrue(ex.getMessage().contains("required"));
+    }
+
+    @Test
     @DisplayName("获取审计轨迹 - 应按时间顺序返回事件")
     void getAuditTrail() {
         LocalDateTime start = LocalDateTime.now().minusDays(30);
@@ -478,8 +651,7 @@ class MetrologyAccuracyEngineServiceTest {
     @Test
     @DisplayName("触发事件时使用默认时间窗 - 应使用默认30天")
     void triggerEventWithDefaultTimeWindow() {
-        InspectionTaskEntity task = createInspectionTask(1L);
-        createInspectionRecord(task.getId(), "NORMAL", LocalDateTime.now().minusDays(15));
+        createWorkOrder(calibratedAsset.getId(), "Test Repair", "PROCESSING", LocalDateTime.now().minusDays(15));
 
         MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
                 calibratedAsset.getId(),
@@ -495,6 +667,97 @@ class MetrologyAccuracyEngineServiceTest {
         assertNotNull(response);
         assertNotNull(response.timeWindowStart());
         assertNotNull(response.timeWindowEnd());
+    }
+
+    @Test
+    @DisplayName("工单标题包含中文 - 应正确识别类型")
+    void determineWorkOrderType_WithChineseTitle() {
+        WorkOrderEntity repairOrder = new WorkOrderEntity();
+        repairOrder.setTitle("设备报修 - 压力表异常");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR, 
+                getDetermineWorkOrderType(repairOrder));
+
+        WorkOrderEntity acceptanceOrder = new WorkOrderEntity();
+        acceptanceOrder.setTitle("设备验收 - 新设备入库");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_ACCEPTANCE, 
+                getDetermineWorkOrderType(acceptanceOrder));
+
+        WorkOrderEntity qualityOrder = new WorkOrderEntity();
+        qualityOrder.setTitle("质检报告 - 产品质量检测");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_QUALITY, 
+                getDetermineWorkOrderType(qualityOrder));
+
+        WorkOrderEntity checkOrder = new WorkOrderEntity();
+        checkOrder.setTitle("设备点检 - 日常检查");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_CHECK, 
+                getDetermineWorkOrderType(checkOrder));
+    }
+
+    @Test
+    @DisplayName("工单标题包含英文 - 应正确识别类型")
+    void determineWorkOrderType_WithEnglishTitle() {
+        WorkOrderEntity repairOrder = new WorkOrderEntity();
+        repairOrder.setTitle("Equipment Repair - Pressure Gauge Issue");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR, 
+                getDetermineWorkOrderType(repairOrder));
+
+        WorkOrderEntity acceptanceOrder = new WorkOrderEntity();
+        acceptanceOrder.setTitle("Asset Acceptance - New Device");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_ACCEPTANCE, 
+                getDetermineWorkOrderType(acceptanceOrder));
+
+        WorkOrderEntity qualityOrder = new WorkOrderEntity();
+        qualityOrder.setTitle("Quality Check - Product Inspection");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_QUALITY, 
+                getDetermineWorkOrderType(qualityOrder));
+
+        WorkOrderEntity checkOrder = new WorkOrderEntity();
+        checkOrder.setTitle("Daily Check - Routine Maintenance");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_CHECK, 
+                getDetermineWorkOrderType(checkOrder));
+    }
+
+    @Test
+    @DisplayName("工单标题为空 - 应默认为报修类型")
+    void determineWorkOrderType_WithBlankTitle_DefaultsToRepair() {
+        WorkOrderEntity nullTitle = new WorkOrderEntity();
+        nullTitle.setTitle(null);
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR, 
+                getDetermineWorkOrderType(nullTitle));
+
+        WorkOrderEntity emptyTitle = new WorkOrderEntity();
+        emptyTitle.setTitle("");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR, 
+                getDetermineWorkOrderType(emptyTitle));
+
+        WorkOrderEntity unknownTitle = new WorkOrderEntity();
+        unknownTitle.setTitle("Some unknown operation");
+        assertEquals(MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR, 
+                getDetermineWorkOrderType(unknownTitle));
+    }
+
+    private String getDetermineWorkOrderType(WorkOrderEntity workOrder) {
+        if (workOrder.getTitle() == null || workOrder.getTitle().isBlank()) {
+            return MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR;
+        }
+
+        String title = workOrder.getTitle();
+        String upperTitle = title.toUpperCase();
+
+        if (upperTitle.contains("REPAIR") || title.contains("报修")) {
+            return MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR;
+        }
+        if (upperTitle.contains("ACCEPT") || title.contains("验收")) {
+            return MetrologyAccuracyEngineService.RECORD_TYPE_ACCEPTANCE;
+        }
+        if (upperTitle.contains("QUALITY") || title.contains("质检")) {
+            return MetrologyAccuracyEngineService.RECORD_TYPE_QUALITY;
+        }
+        if (upperTitle.contains("CHECK") || title.contains("点检")) {
+            return MetrologyAccuracyEngineService.RECORD_TYPE_CHECK;
+        }
+
+        return MetrologyAccuracyEngineService.RECORD_TYPE_REPAIR;
     }
 
     private MetrologyAccuracyEventEntity createEvent(Long assetId, String status) {

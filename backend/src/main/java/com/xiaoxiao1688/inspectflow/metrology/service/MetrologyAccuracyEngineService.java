@@ -31,6 +31,12 @@ public class MetrologyAccuracyEngineService {
     public static final String TRIGGER_TYPE_CERTIFICATE_REVOKED = "CERTIFICATE_REVOKED";
     public static final String TRIGGER_TYPE_SUSPECTED_INACCURACY = "SUSPECTED_INACCURACY";
 
+    private static final Set<String> VALID_TRIGGER_TYPES = Set.of(
+            TRIGGER_TYPE_CALIBRATION_EXPIRED,
+            TRIGGER_TYPE_CERTIFICATE_REVOKED,
+            TRIGGER_TYPE_SUSPECTED_INACCURACY
+    );
+
     public static final String RECORD_TYPE_INSPECTION = "INSPECTION";
     public static final String RECORD_TYPE_CHECK = "CHECK";
     public static final String RECORD_TYPE_REPAIR = "REPAIR";
@@ -45,6 +51,11 @@ public class MetrologyAccuracyEngineService {
     public static final String REVIEW_STATUS_REVIEWING = "REVIEWING";
     public static final String REVIEW_STATUS_APPROVED = "APPROVED";
     public static final String REVIEW_STATUS_REJECTED = "REJECTED";
+
+    private static final Set<String> VALID_RESOLVE_STATUSES = Set.of(
+            REVIEW_STATUS_APPROVED,
+            REVIEW_STATUS_REJECTED
+    );
 
     public static final String EVENT_STATUS_ACTIVE = "ACTIVE";
     public static final String EVENT_STATUS_RESOLVED = "RESOLVED";
@@ -77,6 +88,8 @@ public class MetrologyAccuracyEngineService {
         AuthUser currentUser = SecurityUtils.currentUser();
         Long tenantId = currentUser.tenantId();
 
+        validateTriggerRequest(request);
+
         AssetEntity asset = assetMapper.selectOne(new LambdaQueryWrapper<AssetEntity>()
                 .eq(AssetEntity::getId, request.assetId())
                 .eq(AssetEntity::getTenantId, tenantId)
@@ -96,6 +109,12 @@ public class MetrologyAccuracyEngineService {
         if (timeWindowStart == null) {
             timeWindowStart = timeWindowEnd.minusDays(DEFAULT_TIME_WINDOW_DAYS);
         }
+
+        if (timeWindowStart.isAfter(timeWindowEnd)) {
+            throw new BusinessException("Time window start cannot be after end");
+        }
+
+        checkForDuplicateActiveEvent(tenantId, request.assetId(), timeWindowStart, timeWindowEnd);
 
         String eventChainId = generateEventChainId();
 
@@ -123,15 +142,95 @@ public class MetrologyAccuracyEngineService {
                 timeWindowEnd
         );
 
+        Set<String> existingRecordKeys = getExistingImpactedRecordKeys(tenantId, timeWindowStart, timeWindowEnd);
+
+        int insertedCount = 0;
         for (ImpactedRecordEntity record : impactedRecords) {
-            impactedRecordMapper.insert(record);
-            applyImpactedRecordActions(record);
+            String recordKey = record.getRecordType() + ":" + record.getRecordId();
+            if (!existingRecordKeys.contains(recordKey)) {
+                applyImpactedRecordActions(record);
+                impactedRecordMapper.insert(record);
+                insertedCount++;
+            }
         }
 
-        event.setTotalImpactedRecords(impactedRecords.size());
+        event.setTotalImpactedRecords(insertedCount);
         eventMapper.updateById(event);
 
         return toEventResponse(event);
+    }
+
+    private void validateTriggerRequest(MetrologyEventTriggerRequest request) {
+        if (request.assetId() == null) {
+            throw new BusinessException("Asset ID is required");
+        }
+        if (request.triggerType() == null || request.triggerType().isBlank()) {
+            throw new BusinessException("Trigger type is required");
+        }
+        if (!VALID_TRIGGER_TYPES.contains(request.triggerType())) {
+            throw new BusinessException("Invalid trigger type: " + request.triggerType());
+        }
+    }
+
+    private void checkForDuplicateActiveEvent(Long tenantId, Long assetId, 
+                                               LocalDateTime windowStart, LocalDateTime windowEnd) {
+        List<MetrologyAccuracyEventEntity> activeEvents = eventMapper.selectList(
+                new LambdaQueryWrapper<MetrologyAccuracyEventEntity>()
+                        .eq(MetrologyAccuracyEventEntity::getTenantId, tenantId)
+                        .eq(MetrologyAccuracyEventEntity::getAssetId, assetId)
+                        .eq(MetrologyAccuracyEventEntity::getStatus, EVENT_STATUS_ACTIVE)
+                        .eq(MetrologyAccuracyEventEntity::getDeleted, 0)
+        );
+
+        for (MetrologyAccuracyEventEntity event : activeEvents) {
+            if (isTimeWindowOverlapping(
+                    event.getTimeWindowStart(), event.getTimeWindowEnd(),
+                    windowStart, windowEnd
+            )) {
+                throw new BusinessException(
+                        "An active event already exists for this asset with overlapping time window. " +
+                        "Event chain ID: " + event.getEventChainId()
+                );
+            }
+        }
+    }
+
+    private boolean isTimeWindowOverlapping(
+            LocalDateTime start1, LocalDateTime end1,
+            LocalDateTime start2, LocalDateTime end2
+    ) {
+        if (start1 == null || end1 == null || start2 == null || end2 == null) {
+            return false;
+        }
+        return !(end1.isBefore(start2) || start1.isAfter(end2));
+    }
+
+    private Set<String> getExistingImpactedRecordKeys(Long tenantId, 
+                                                        LocalDateTime windowStart, LocalDateTime windowEnd) {
+        List<MetrologyAccuracyEventEntity> events = eventMapper.selectList(
+                new LambdaQueryWrapper<MetrologyAccuracyEventEntity>()
+                        .eq(MetrologyAccuracyEventEntity::getTenantId, tenantId)
+                        .eq(MetrologyAccuracyEventEntity::getDeleted, 0)
+                        .le(MetrologyAccuracyEventEntity::getTimeWindowStart, windowEnd)
+                        .ge(MetrologyAccuracyEventEntity::getTimeWindowEnd, windowStart)
+        );
+
+        if (events.isEmpty()) {
+            return Set.of();
+        }
+
+        List<Long> eventIds = events.stream().map(MetrologyAccuracyEventEntity::getId).toList();
+
+        List<ImpactedRecordEntity> existingRecords = impactedRecordMapper.selectList(
+                new LambdaQueryWrapper<ImpactedRecordEntity>()
+                        .eq(ImpactedRecordEntity::getTenantId, tenantId)
+                        .in(ImpactedRecordEntity::getEventId, eventIds)
+                        .eq(ImpactedRecordEntity::getDeleted, 0)
+        );
+
+        return existingRecords.stream()
+                .map(r -> r.getRecordType() + ":" + r.getRecordId())
+                .collect(Collectors.toSet());
     }
 
     private String buildTriggerReason(MetrologyEventTriggerRequest request, AssetEntity asset) {
@@ -166,38 +265,8 @@ public class MetrologyAccuracyEngineService {
     ) {
         List<ImpactedRecordEntity> records = new ArrayList<>();
 
-        records.addAll(traceInspectionRecords(tenantId, eventId, eventChainId, assetId, windowStart, windowEnd));
         records.addAll(traceWorkOrderRecords(tenantId, eventId, eventChainId, assetId, windowStart, windowEnd));
-
-        return records;
-    }
-
-    private List<ImpactedRecordEntity> traceInspectionRecords(
-            Long tenantId,
-            Long eventId,
-            String eventChainId,
-            Long assetId,
-            LocalDateTime windowStart,
-            LocalDateTime windowEnd
-    ) {
-        List<ImpactedRecordEntity> records = new ArrayList<>();
-
-        List<InspectionRecordEntity> inspectionRecords = inspectionRecordMapper.selectList(
-                new LambdaQueryWrapper<InspectionRecordEntity>()
-                        .eq(InspectionRecordEntity::getTenantId, tenantId)
-                        .eq(InspectionRecordEntity::getDeleted, 0)
-                        .ge(InspectionRecordEntity::getSubmittedAt, windowStart)
-                        .le(InspectionRecordEntity::getSubmittedAt, windowEnd)
-        );
-
-        for (InspectionRecordEntity record : inspectionRecords) {
-            ImpactedRecordEntity impacted = createImpactedRecord(
-                    tenantId, eventId, eventChainId,
-                    RECORD_TYPE_INSPECTION, record.getId(),
-                    record.getResult()
-            );
-            records.add(impacted);
-        }
+        records.addAll(traceInspectionRecordsFromWorkOrders(tenantId, eventId, eventChainId, records));
 
         return records;
     }
@@ -235,22 +304,80 @@ public class MetrologyAccuracyEngineService {
         return records;
     }
 
-    private String determineWorkOrderType(WorkOrderEntity workOrder) {
-        if (workOrder.getTitle() != null) {
-            String title = workOrder.getTitle().toUpperCase();
-            if (title.contains("REPAIR") || title.contains("报修")) {
-                return RECORD_TYPE_REPAIR;
-            }
-            if (title.contains("ACCEPT") || title.contains("验收")) {
-                return RECORD_TYPE_ACCEPTANCE;
-            }
-            if (title.contains("QUALITY") || title.contains("质检")) {
-                return RECORD_TYPE_QUALITY;
-            }
-            if (title.contains("CHECK") || title.contains("点检")) {
-                return RECORD_TYPE_CHECK;
-            }
+    private List<ImpactedRecordEntity> traceInspectionRecordsFromWorkOrders(
+            Long tenantId,
+            Long eventId,
+            String eventChainId,
+            List<ImpactedRecordEntity> workOrderRecords
+    ) {
+        List<ImpactedRecordEntity> records = new ArrayList<>();
+
+        Set<Long> sourceRecordIds = workOrderRecords.stream()
+                .filter(r -> !RECORD_TYPE_INSPECTION.equals(r.getRecordType()))
+                .map(ImpactedRecordEntity::getRecordId)
+                .collect(Collectors.toSet());
+
+        if (sourceRecordIds.isEmpty()) {
+            return records;
         }
+
+        List<WorkOrderEntity> workOrders = workOrderMapper.selectList(
+                new LambdaQueryWrapper<WorkOrderEntity>()
+                        .eq(WorkOrderEntity::getTenantId, tenantId)
+                        .in(WorkOrderEntity::getId, sourceRecordIds)
+                        .eq(WorkOrderEntity::getDeleted, 0)
+                        .isNotNull(WorkOrderEntity::getSourceRecordId)
+        );
+
+        Set<Long> inspectionRecordIds = workOrders.stream()
+                .map(WorkOrderEntity::getSourceRecordId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+
+        if (inspectionRecordIds.isEmpty()) {
+            return records;
+        }
+
+        List<InspectionRecordEntity> inspectionRecords = inspectionRecordMapper.selectList(
+                new LambdaQueryWrapper<InspectionRecordEntity>()
+                        .eq(InspectionRecordEntity::getTenantId, tenantId)
+                        .in(InspectionRecordEntity::getId, inspectionRecordIds)
+                        .eq(InspectionRecordEntity::getDeleted, 0)
+        );
+
+        for (InspectionRecordEntity record : inspectionRecords) {
+            ImpactedRecordEntity impacted = createImpactedRecord(
+                    tenantId, eventId, eventChainId,
+                    RECORD_TYPE_INSPECTION, record.getId(),
+                    record.getResult()
+            );
+            records.add(impacted);
+        }
+
+        return records;
+    }
+
+    private String determineWorkOrderType(WorkOrderEntity workOrder) {
+        if (workOrder.getTitle() == null || workOrder.getTitle().isBlank()) {
+            return RECORD_TYPE_REPAIR;
+        }
+
+        String title = workOrder.getTitle();
+        String upperTitle = title.toUpperCase();
+
+        if (upperTitle.contains("REPAIR") || title.contains("报修")) {
+            return RECORD_TYPE_REPAIR;
+        }
+        if (upperTitle.contains("ACCEPT") || title.contains("验收")) {
+            return RECORD_TYPE_ACCEPTANCE;
+        }
+        if (upperTitle.contains("QUALITY") || title.contains("质检")) {
+            return RECORD_TYPE_QUALITY;
+        }
+        if (upperTitle.contains("CHECK") || title.contains("点检")) {
+            return RECORD_TYPE_CHECK;
+        }
+
         return RECORD_TYPE_REPAIR;
     }
 
@@ -278,15 +405,29 @@ public class MetrologyAccuracyEngineService {
 
     private void applyImpactedRecordActions(ImpactedRecordEntity record) {
         if (RECORD_TYPE_INSPECTION.equals(record.getRecordType())) {
-            InspectionRecordEntity inspection = inspectionRecordMapper.selectById(record.getRecordId());
+            InspectionRecordEntity inspection = inspectionRecordMapper.selectOne(
+                    new LambdaQueryWrapper<InspectionRecordEntity>()
+                            .eq(InspectionRecordEntity::getId, record.getRecordId())
+                            .eq(InspectionRecordEntity::getTenantId, record.getTenantId())
+                            .eq(InspectionRecordEntity::getDeleted, 0)
+                            .last("limit 1")
+            );
             if (inspection != null) {
-                if ("DONE".equals(inspection.getResult()) || "COMPLETED".equals(inspection.getResult())) {
+                if ("DONE".equals(inspection.getResult()) || "COMPLETED".equals(inspection.getResult())
+                        || "NORMAL".equals(inspection.getResult()) || "ABNORMAL".equals(inspection.getResult())) {
                     record.setReviewStatus(REVIEW_STATUS_PENDING);
                 }
             }
         } else {
-            WorkOrderEntity workOrder = workOrderMapper.selectById(record.getRecordId());
+            WorkOrderEntity workOrder = workOrderMapper.selectOne(
+                    new LambdaQueryWrapper<WorkOrderEntity>()
+                            .eq(WorkOrderEntity::getId, record.getRecordId())
+                            .eq(WorkOrderEntity::getTenantId, record.getTenantId())
+                            .eq(WorkOrderEntity::getDeleted, 0)
+                            .last("limit 1")
+            );
             if (workOrder != null) {
+                record.setOriginalStatus(workOrder.getStatus());
                 if ("DONE".equals(workOrder.getStatus())) {
                     record.setReviewStatus(REVIEW_STATUS_PENDING);
                 } else if (!"PENDING_ASSIGN".equals(workOrder.getStatus())) {
@@ -346,6 +487,17 @@ public class MetrologyAccuracyEngineService {
     @Transactional
     public ImpactedRecordResponse resolveImpactedRecord(ResolveImpactedRecordRequest request) {
         AuthUser currentUser = SecurityUtils.currentUser();
+        
+        if (request.impactedRecordId() == null) {
+            throw new BusinessException("Impacted record ID is required");
+        }
+        if (request.reviewStatus() == null || request.reviewStatus().isBlank()) {
+            throw new BusinessException("Review status is required");
+        }
+        if (!VALID_RESOLVE_STATUSES.contains(request.reviewStatus())) {
+            throw new BusinessException("Invalid review status. Must be one of: " + VALID_RESOLVE_STATUSES);
+        }
+
         ImpactedRecordEntity record = impactedRecordMapper.selectOne(
                 new LambdaQueryWrapper<ImpactedRecordEntity>()
                         .eq(ImpactedRecordEntity::getId, request.impactedRecordId())
@@ -356,6 +508,12 @@ public class MetrologyAccuracyEngineService {
 
         if (record == null) {
             throw new BusinessException("Impacted record not found");
+        }
+
+        if (!REVIEW_STATUS_PENDING.equals(record.getReviewStatus())) {
+            throw new BusinessException(
+                    "Impacted record has already been processed. Current status: " + record.getReviewStatus()
+            );
         }
 
         if (REVIEW_STATUS_APPROVED.equals(request.reviewStatus())) {
@@ -370,7 +528,7 @@ public class MetrologyAccuracyEngineService {
         record.setResolveRemark(request.resolveRemark());
         impactedRecordMapper.updateById(record);
 
-        updateEventResolvedCount(record.getEventId());
+        updateEventResolvedCount(record.getEventId(), currentUser.tenantId());
 
         return toImpactedRecordResponse(record);
     }
@@ -378,6 +536,11 @@ public class MetrologyAccuracyEngineService {
     @Transactional
     public MetrologyEventResponse resolveEvent(ResolveEventRequest request) {
         AuthUser currentUser = SecurityUtils.currentUser();
+
+        if (request.eventId() == null) {
+            throw new BusinessException("Event ID is required");
+        }
+
         MetrologyAccuracyEventEntity event = eventMapper.selectOne(
                 new LambdaQueryWrapper<MetrologyAccuracyEventEntity>()
                         .eq(MetrologyAccuracyEventEntity::getId, request.eventId())
@@ -390,15 +553,26 @@ public class MetrologyAccuracyEngineService {
             throw new BusinessException("Event not found");
         }
 
+        if (EVENT_STATUS_RESOLVED.equals(event.getStatus())) {
+            throw new BusinessException("Event has already been resolved");
+        }
+
+        if (!EVENT_STATUS_ACTIVE.equals(event.getStatus())) {
+            throw new BusinessException("Cannot resolve event with status: " + event.getStatus());
+        }
+
         List<ImpactedRecordEntity> pendingRecords = impactedRecordMapper.selectList(
                 new LambdaQueryWrapper<ImpactedRecordEntity>()
                         .eq(ImpactedRecordEntity::getEventId, event.getId())
+                        .eq(ImpactedRecordEntity::getTenantId, currentUser.tenantId())
                         .eq(ImpactedRecordEntity::getReviewStatus, REVIEW_STATUS_PENDING)
                         .eq(ImpactedRecordEntity::getDeleted, 0)
         );
 
         if (!pendingRecords.isEmpty()) {
-            throw new BusinessException("Cannot resolve event: " + pendingRecords.size() + " records still pending review");
+            throw new BusinessException(
+                    "Cannot resolve event: " + pendingRecords.size() + " records still pending review"
+            );
         }
 
         event.setStatus(EVENT_STATUS_RESOLVED);
@@ -412,10 +586,11 @@ public class MetrologyAccuracyEngineService {
         return toEventResponse(event);
     }
 
-    private void updateEventResolvedCount(Long eventId) {
+    private void updateEventResolvedCount(Long eventId, Long tenantId) {
         List<ImpactedRecordEntity> allRecords = impactedRecordMapper.selectList(
                 new LambdaQueryWrapper<ImpactedRecordEntity>()
                         .eq(ImpactedRecordEntity::getEventId, eventId)
+                        .eq(ImpactedRecordEntity::getTenantId, tenantId)
                         .eq(ImpactedRecordEntity::getDeleted, 0)
         );
 
@@ -424,7 +599,14 @@ public class MetrologyAccuracyEngineService {
                         REVIEW_STATUS_REJECTED.equals(r.getReviewStatus()))
                 .count();
 
-        MetrologyAccuracyEventEntity event = eventMapper.selectById(eventId);
+        MetrologyAccuracyEventEntity event = eventMapper.selectOne(
+                new LambdaQueryWrapper<MetrologyAccuracyEventEntity>()
+                        .eq(MetrologyAccuracyEventEntity::getId, eventId)
+                        .eq(MetrologyAccuracyEventEntity::getTenantId, tenantId)
+                        .eq(MetrologyAccuracyEventEntity::getDeleted, 0)
+                        .last("limit 1")
+        );
+
         if (event != null) {
             event.setResolvedRecords((int) resolvedCount);
             eventMapper.updateById(event);
@@ -433,6 +615,11 @@ public class MetrologyAccuracyEngineService {
 
     public List<ImpactedRecordResponse> getImpactedRecordsByChainId(String eventChainId) {
         AuthUser currentUser = SecurityUtils.currentUser();
+        
+        if (eventChainId == null || eventChainId.isBlank()) {
+            throw new BusinessException("Event chain ID is required");
+        }
+
         List<ImpactedRecordEntity> records = impactedRecordMapper.selectList(
                 new LambdaQueryWrapper<ImpactedRecordEntity>()
                         .eq(ImpactedRecordEntity::getEventChainId, eventChainId)
