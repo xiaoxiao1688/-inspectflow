@@ -114,7 +114,8 @@ public class MetrologyAccuracyEngineService {
             throw new BusinessException("Time window start cannot be after end");
         }
 
-        checkForDuplicateActiveEvent(tenantId, request.assetId(), timeWindowStart, timeWindowEnd);
+        checkForDuplicateActiveEvent(tenantId, request.assetId(), request.triggerType(), 
+                timeWindowStart, timeWindowEnd);
 
         String eventChainId = generateEventChainId();
 
@@ -142,16 +143,11 @@ public class MetrologyAccuracyEngineService {
                 timeWindowEnd
         );
 
-        Set<String> existingRecordKeys = getExistingImpactedRecordKeys(tenantId, timeWindowStart, timeWindowEnd);
-
         int insertedCount = 0;
         for (ImpactedRecordEntity record : impactedRecords) {
-            String recordKey = record.getRecordType() + ":" + record.getRecordId();
-            if (!existingRecordKeys.contains(recordKey)) {
-                applyImpactedRecordActions(record);
-                impactedRecordMapper.insert(record);
-                insertedCount++;
-            }
+            applyImpactedRecordActions(record);
+            impactedRecordMapper.insert(record);
+            insertedCount++;
         }
 
         event.setTotalImpactedRecords(insertedCount);
@@ -172,12 +168,13 @@ public class MetrologyAccuracyEngineService {
         }
     }
 
-    private void checkForDuplicateActiveEvent(Long tenantId, Long assetId, 
+    private void checkForDuplicateActiveEvent(Long tenantId, Long assetId, String triggerType,
                                                LocalDateTime windowStart, LocalDateTime windowEnd) {
         List<MetrologyAccuracyEventEntity> activeEvents = eventMapper.selectList(
                 new LambdaQueryWrapper<MetrologyAccuracyEventEntity>()
                         .eq(MetrologyAccuracyEventEntity::getTenantId, tenantId)
                         .eq(MetrologyAccuracyEventEntity::getAssetId, assetId)
+                        .eq(MetrologyAccuracyEventEntity::getTriggerType, triggerType)
                         .eq(MetrologyAccuracyEventEntity::getStatus, EVENT_STATUS_ACTIVE)
                         .eq(MetrologyAccuracyEventEntity::getDeleted, 0)
         );
@@ -188,8 +185,8 @@ public class MetrologyAccuracyEngineService {
                     windowStart, windowEnd
             )) {
                 throw new BusinessException(
-                        "An active event already exists for this asset with overlapping time window. " +
-                        "Event chain ID: " + event.getEventChainId()
+                        "An active event already exists for this asset with same trigger type and overlapping time window. " +
+                        "Event chain ID: " + event.getEventChainId() + ", Trigger type: " + event.getTriggerType()
                 );
             }
         }
@@ -203,34 +200,6 @@ public class MetrologyAccuracyEngineService {
             return false;
         }
         return !(end1.isBefore(start2) || start1.isAfter(end2));
-    }
-
-    private Set<String> getExistingImpactedRecordKeys(Long tenantId, 
-                                                        LocalDateTime windowStart, LocalDateTime windowEnd) {
-        List<MetrologyAccuracyEventEntity> events = eventMapper.selectList(
-                new LambdaQueryWrapper<MetrologyAccuracyEventEntity>()
-                        .eq(MetrologyAccuracyEventEntity::getTenantId, tenantId)
-                        .eq(MetrologyAccuracyEventEntity::getDeleted, 0)
-                        .le(MetrologyAccuracyEventEntity::getTimeWindowStart, windowEnd)
-                        .ge(MetrologyAccuracyEventEntity::getTimeWindowEnd, windowStart)
-        );
-
-        if (events.isEmpty()) {
-            return Set.of();
-        }
-
-        List<Long> eventIds = events.stream().map(MetrologyAccuracyEventEntity::getId).toList();
-
-        List<ImpactedRecordEntity> existingRecords = impactedRecordMapper.selectList(
-                new LambdaQueryWrapper<ImpactedRecordEntity>()
-                        .eq(ImpactedRecordEntity::getTenantId, tenantId)
-                        .in(ImpactedRecordEntity::getEventId, eventIds)
-                        .eq(ImpactedRecordEntity::getDeleted, 0)
-        );
-
-        return existingRecords.stream()
-                .map(r -> r.getRecordType() + ":" + r.getRecordId())
-                .collect(Collectors.toSet());
     }
 
     private String buildTriggerReason(MetrologyEventTriggerRequest request, AssetEntity asset) {

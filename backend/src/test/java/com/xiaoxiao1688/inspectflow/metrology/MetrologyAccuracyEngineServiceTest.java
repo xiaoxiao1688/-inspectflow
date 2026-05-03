@@ -394,8 +394,8 @@ class MetrologyAccuracyEngineServiceTest {
     }
 
     @Test
-    @DisplayName("重复触发时间窗重叠的事件 - 应抛出异常")
-    void triggerEvent_WithDuplicateActiveEvent_ThrowsException() {
+    @DisplayName("同一触发类型时间窗重叠 - 应抛出异常")
+    void triggerEvent_WithSameTriggerTypeAndOverlappingWindow_ThrowsException() {
         createWorkOrder(calibratedAsset.getId(), "Test Repair", "PROCESSING", LocalDateTime.now().minusDays(5));
 
         MetrologyEventTriggerRequest request1 = new MetrologyEventTriggerRequest(
@@ -411,15 +411,50 @@ class MetrologyAccuracyEngineServiceTest {
 
         MetrologyEventTriggerRequest request2 = new MetrologyEventTriggerRequest(
                 calibratedAsset.getId(),
-                MetrologyAccuracyEngineService.TRIGGER_TYPE_CERTIFICATE_REVOKED,
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
                 null,
                 LocalDateTime.now().minusDays(5),
                 LocalDateTime.now().plusDays(5),
-                "Second event with overlapping window"
+                "Second event with same trigger type and overlapping window"
         );
 
         BusinessException ex = assertThrows(BusinessException.class, () -> engineService.triggerEvent(request2));
         assertTrue(ex.getMessage().contains("already exists"));
+    }
+
+    @Test
+    @DisplayName("不同触发类型时间窗重叠 - 应允许创建独立事件")
+    void triggerEvent_WithDifferentTriggerTypeAndOverlappingWindow_ShouldCreateNewEvent() {
+        createWorkOrder(calibratedAsset.getId(), "Test Repair", "PROCESSING", LocalDateTime.now().minusDays(5));
+
+        MetrologyEventTriggerRequest request1 = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Calibration expired event"
+        );
+
+        MetrologyEventResponse response1 = engineService.triggerEvent(request1);
+        assertNotNull(response1);
+        assertEquals(MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED, response1.triggerType());
+
+        MetrologyEventTriggerRequest request2 = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CERTIFICATE_REVOKED,
+                null,
+                LocalDateTime.now().minusDays(5),
+                LocalDateTime.now().plusDays(5),
+                "Certificate revoked event with overlapping window"
+        );
+
+        MetrologyEventResponse response2 = engineService.triggerEvent(request2);
+        assertNotNull(response2);
+        assertEquals(MetrologyAccuracyEngineService.TRIGGER_TYPE_CERTIFICATE_REVOKED, response2.triggerType());
+
+        assertNotEquals(response1.id(), response2.id());
+        assertNotEquals(response1.eventChainId(), response2.eventChainId());
     }
 
     @Test
@@ -805,5 +840,138 @@ class MetrologyAccuracyEngineServiceTest {
         record.setDeleted(0);
         impactedRecordMapper.insert(record);
         return record;
+    }
+
+    @Test
+    @DisplayName("DONE状态工单 - 应标记为待复核，不应冻结")
+    void applyImpactedRecordActions_WithDoneStatus_ShouldSetPendingReview() {
+        WorkOrderEntity doneOrder = createWorkOrder(
+                calibratedAsset.getId(), 
+                "Done work order", 
+                "DONE", 
+                LocalDateTime.now().minusDays(3)
+        );
+
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        MetrologyEventResponse response = engineService.triggerEvent(request);
+        MetrologyEventSummary summary = engineService.getEventSummary(response.id());
+
+        assertNotNull(summary);
+        assertEquals(1, summary.impactedRecords().size());
+        
+        ImpactedRecordResponse impacted = summary.impactedRecords().get(0);
+        assertEquals(MetrologyAccuracyEngineService.REVIEW_STATUS_PENDING, impacted.reviewStatus());
+        assertEquals(0, impacted.isWorkOrderFrozen());
+    }
+
+    @Test
+    @DisplayName("PENDING_ASSIGN状态工单 - 不应冻结")
+    void applyImpactedRecordActions_WithPendingAssignStatus_ShouldNotFreeze() {
+        WorkOrderEntity pendingOrder = createWorkOrder(
+                calibratedAsset.getId(), 
+                "Pending assign work order", 
+                "PENDING_ASSIGN", 
+                LocalDateTime.now().minusDays(3)
+        );
+
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        MetrologyEventResponse response = engineService.triggerEvent(request);
+        MetrologyEventSummary summary = engineService.getEventSummary(response.id());
+
+        assertNotNull(summary);
+        assertEquals(1, summary.impactedRecords().size());
+        
+        ImpactedRecordResponse impacted = summary.impactedRecords().get(0);
+        assertEquals(0, impacted.isWorkOrderFrozen());
+    }
+
+    @Test
+    @DisplayName("PROCESSING状态工单 - 应冻结")
+    void applyImpactedRecordActions_WithProcessingStatus_ShouldFreeze() {
+        WorkOrderEntity processingOrder = createWorkOrder(
+                calibratedAsset.getId(), 
+                "Processing work order", 
+                "PROCESSING", 
+                LocalDateTime.now().minusDays(3)
+        );
+
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        MetrologyEventResponse response = engineService.triggerEvent(request);
+        MetrologyEventSummary summary = engineService.getEventSummary(response.id());
+
+        assertNotNull(summary);
+        assertEquals(1, summary.impactedRecords().size());
+        
+        ImpactedRecordResponse impacted = summary.impactedRecords().get(0);
+        assertEquals(1, impacted.isWorkOrderFrozen());
+    }
+
+    @Test
+    @DisplayName("0条记录的事件 - 应能正常解决")
+    void resolveEvent_WithZeroRecords_ShouldResolveSuccessfully() {
+        MetrologyAccuracyEventEntity event = createEvent(calibratedAsset.getId(), MetrologyAccuracyEngineService.EVENT_STATUS_ACTIVE);
+        event.setTotalImpactedRecords(0);
+        eventMapper.updateById(event);
+
+        ResolveEventRequest request = new ResolveEventRequest(event.getId(), "No records to review");
+        MetrologyEventResponse response = engineService.resolveEvent(request);
+
+        assertNotNull(response);
+        assertEquals(MetrologyAccuracyEngineService.EVENT_STATUS_RESOLVED, response.status());
+        assertEquals(0, response.totalImpactedRecords());
+        assertEquals(0, response.resolvedRecords());
+    }
+
+    @Test
+    @DisplayName("PENDING_REVIEW状态工单 - 应冻结")
+    void applyImpactedRecordActions_WithPendingReviewStatus_ShouldFreeze() {
+        WorkOrderEntity pendingReviewOrder = createWorkOrder(
+                calibratedAsset.getId(), 
+                "Pending review work order", 
+                "PENDING_REVIEW", 
+                LocalDateTime.now().minusDays(3)
+        );
+
+        MetrologyEventTriggerRequest request = new MetrologyEventTriggerRequest(
+                calibratedAsset.getId(),
+                MetrologyAccuracyEngineService.TRIGGER_TYPE_CALIBRATION_EXPIRED,
+                null,
+                LocalDateTime.now().minusDays(10),
+                LocalDateTime.now(),
+                "Test"
+        );
+
+        MetrologyEventResponse response = engineService.triggerEvent(request);
+        MetrologyEventSummary summary = engineService.getEventSummary(response.id());
+
+        assertNotNull(summary);
+        assertEquals(1, summary.impactedRecords().size());
+        
+        ImpactedRecordResponse impacted = summary.impactedRecords().get(0);
+        assertEquals(1, impacted.isWorkOrderFrozen());
     }
 }
