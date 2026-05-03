@@ -152,3 +152,43 @@ CREATE TABLE IF NOT EXISTS notify_message (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_notify_receiver (tenant_id, receiver_user_id, send_status)
 );
+
+CREATE TABLE IF NOT EXISTS metrology_accuracy_event (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    event_chain_id VARCHAR(64) NOT NULL,
+    asset_id BIGINT NOT NULL,
+    trigger_type VARCHAR(32) NOT NULL,
+    trigger_reason VARCHAR(500) NOT NULL,
+    time_window_start TIMESTAMP,
+    time_window_end TIMESTAMP,
+    status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+    total_impacted_records INT NOT NULL DEFAULT 0,
+    resolved_records INT NOT NULL DEFAULT 0,
+    resolved_at TIMESTAMP,
+    resolved_by BIGINT,
+    remark VARCHAR(1000),
+    deleted TINYINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS impacted_record (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    event_id BIGINT NOT NULL,
+    event_chain_id VARCHAR(64) NOT NULL,
+    record_type VARCHAR(32) NOT NULL,
+    record_id BIGINT NOT NULL,
+    credibility_flag VARCHAR(32) NOT NULL DEFAULT 'QUESTIONABLE',
+    review_status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    is_work_order_frozen TINYINT NOT NULL DEFAULT 0,
+    recheck_task_id BIGINT,
+    original_status VARCHAR(32),
+    resolved_at TIMESTAMP,
+    resolved_by BIGINT,
+    resolve_remark VARCHAR(1000),
+    deleted TINYINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
